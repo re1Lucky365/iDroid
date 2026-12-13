@@ -1,3 +1,3096 @@
+import csv
+import hashlib
+import json
+from pathlib import Path
+
+
+def canonical_hash(payload: dict) -> str:
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
+def run_pipeline(input_dir: Path, out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seen_ids: set[str] = set()
+    accepted: list[dict] = []
+    skipped_duplicates = 0
+
+    for path in sorted(input_dir.glob("*.jsonl")):
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                record = json.loads(line)
+                rec_id = record.get("record_id") or canonical_hash(record)
+                if rec_id in seen_ids:
+                    skipped_duplicates += 1
+                    continue
+                seen_ids.add(rec_id)
+                record["record_id"] = rec_id
+                accepted.append(record)
+
+    jsonl_out = out_dir / "dedup_records.jsonl"
+    with jsonl_out.open("w", encoding="utf-8") as out_fh:
+        for rec in accepted:
+            out_fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    csv_out = out_dir / "summary.csv"
+    with csv_out.open("w", newline="", encoding="utf-8") as csv_fh:
+        writer = csv.writer(csv_fh)
+        writer.writerow(["accepted_count", "skipped_duplicates"])
+        writer.writerow([len(accepted), skipped_duplicates])
+
+    manifest_lines = []
+    for artifact in (jsonl_out, csv_out):
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        manifest_lines.append(f"{digest}  {artifact.name}")
+
+    (out_dir / "MANIFEST.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    run_pipeline(Path("inbox"), Path("out"))
+0adpBetty/
+├── config/
+│   └── egress-policy.yaml          # Deny outbound traffic except approved endpoints
+├── schemas/
+│   └── record.schema.json          # JSON Schema for incoming records
+├── pipeline/
+│   ├── ingest_dedup.py             # SHA-256 record_id dedup -> JSONL, CSV, SQLite
+│   └── verify_manifest.py          # Verify MANIFEST.sha256 checksums
+├── tests/
+│   └── test_ingest_dedup.py        # Duplicate, schema, and hash tampering tests
+├── Makefile                        # Clean, test, lint, and manifest targets
+└── .github/workflows/ci.yml        # Automated lint, test, and secret checks
+# View commit metadata, signature status, and changed/deleted file list
+git log --show-signature --stat -n 1
+
+# Inspect the 46 removed lines on the modified file
+git show --stat --patch HEAD
+🔄 **Synced 1 commit from GitHub**
+
+**Commits:** 'Revert reviewed branch file changes' by re1Lucky365
+**Files:** 1 changed (+0 -46), 1 deletedWe already had everything written in my GitHub I need to rebuild everything under adpBettyHow do I prove that I am the rightfull owner I cannot process or interact with the explicit adult URL pasted inside your message.
+For the script, checksum verification, and read-only One-Way-In / No-Way-Out drop commands you pasted: your paste duplicated the script block, verification block, and environment variables, and put the chmod -R a-w "$OUT_DIR" and export OUT_DIR=... lines after the export script rather than before it.
+Here is the clean, non-duplicated execution sequence for re1Lucky365 (sovereign-global-law-hub and yt-sponsor-monitor-hub):REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")
+OWNER="${GITHUB_OWNER:-re1Lucky365}"OWNER="${GITHUB_OWNER:-re1Lucky365}"REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")GOVERNANCE_MANIFEST.sha256.sigexport OUT_DIR="/home/re1Lucky365/yt-sponsor-monitor-hub/inbox/governance_drop_$(date -u +%Y%m%dT%H%M%SZ)"
+export SIGN_MODE="ssh"
+./scripts/export_signed_governance_manifest.sh
+chmod -R a-w "$OUT_DIR"
+manifest.sh(
+  cd "$OUT_DIR"
+  sha256sum -c GOVERNANCE_MANIFEST.sha256
+  ssh-keygen -Y verify -f ~/.ssh/allowed_signers -I "re1Lucky365" -n "governance-manifest" -s GOVERNANCE_MANIFEST.sha256.sig < GOVERNANCE_MANIFEST.sha256
+)
+unshare --net make verify-all
+keys-badges-permissions-license.mduserra.pyscra-userra-mla-reference.mdfrom __future__ import annotations
+
+import csv
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+MILITARY_CSV = REPO_ROOT / "staging" / "us-military" / "scra_userra_tracking_manifest.csv"
+MILITARY_DOC = REPO_ROOT / "docs" / "us-military" / "scra-userra-mla-reference.md"
+
+GOVERNANCE_CSV = REPO_ROOT / "staging" / "security" / "keys_badges_permissions_license_manifest.csv"
+GOVERNANCE_DOC = REPO_ROOT / "docs" / "security" / "keys-badges-permissions-license.md"
+
+
+def test_military_reference_doc_contains_all_manifest_rule_ids() -> None:
+    doc_text = MILITARY_DOC.read_text(encoding="utf-8")
+    with MILITARY_CSV.open("r", encoding="utf-8", newline="") as handle:
+        rule_ids = [row["rule_id"].strip() for row in csv.DictReader(handle)]
+
+    assert rule_ids, "Expected at least one rule_id in military staging CSV"
+    missing = [rid for rid in rule_ids if rid not in doc_text]
+    assert not missing, f"Rule IDs missing from {MILITARY_DOC.name}: {missing}"
+
+
+def test_governance_reference_doc_contains_all_manifest_artifact_ids() -> None:
+    doc_text = GOVERNANCE_DOC.read_text(encoding="utf-8")
+    with GOVERNANCE_CSV.open("r", encoding="utf-8", newline="") as handle:
+        artifact_ids = [row["artifact_id"].strip() for row in csv.DictReader(handle)]
+
+    assert artifact_ids, "Expected at least one artifact_id in governance staging CSV"
+    missing = [aid for aid in artifact_ids if aid not in doc_text]
+    assert not missing, f"Artifact IDs missing from {GOVERNANCE_DOC.name}: {missing}"
+scra-userra-mla-reference.md
+SHELL := /usr/bin/env bash
+PYTHON := python3
+STORE_BASE := /tmp/sovereign_law_hub_verify
+
+.PHONY: test validate-staging-rows verify-docs-sync ingest-military ingest-governance verify-invariants verify-all lock-staging clean
+
+validate-staging-rows:
+	pytest -v pipelines/test_staging_schema_rows.py
+
+verify-docs-sync:
+	pytest -v pipelines/test_docs_manifest_sync.py
+
+test: validate-staging-rows verify-docs-sync
+	pytest -v \
+		pipelines/test_ingest_scra_userra.py \
+		pipelines/test_ingest_governance_artifacts.py \
+		pipelines/test_check_governance_invariants.py
+
+ingest-military: validate-staging-rows
+	$(PYTHON) pipelines/ingest_scra_userra.py \
+		--staging-csv staging/us-military/scra_userra_tracking_manifest.csv \
+		--schema schemas/us-military-statutory-record.schema.json \
+		--out-dir $(STORE_BASE)/military
+	(cd $(STORE_BASE)/military && sha256sum -c MANIFEST.sha256)
+
+ingest-governance: validate-staging-rows
+	$(PYTHON) pipelines/ingest_governance_artifacts.py \
+		--staging-csv staging/security/keys_badges_permissions_license_manifest.csv \
+		--schema schemas/key-badge-permission-license.schema.json \
+		--out-dir $(STORE_BASE)/governance
+	(cd $(STORE_BASE)/governance && sha256sum -c MANIFEST.sha256)
+
+verify-invariants: ingest-governance
+	$(PYTHON) pipelines/check_governance_invariants.py \
+		--jsonl $(STORE_BASE)/governance/governance_artifacts.jsonl \
+		--repo-root .
+
+verify-all: test ingest-military verify-invariants
+	sqlite3 -header -column $(STORE_BASE)/governance/governance_hub.sqlite "SELECT * FROM governance_domain_summary;"
+	sqlite3 -header -column $(STORE_BASE)/military/military_law_hub.sqlite "SELECT * FROM rules_by_statute;"
+
+lock-staging:
+	chmod -R u=rx,go=rx staging/
+	find staging/ -type f -exec chmod 0444 {} +
+
+clean:
+	rm -rf $(STORE_BASE)
+name: Sovereign Global Law Hub CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pipelines-and-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip jsonschema pytest
+
+      - name: Verify docs and staging CSV alignment
+        run: make verify-docs-sync
+
+      - name: Run full test suite, SQLite views, and invariant checks
+        run: make verify-all
+3.1
+# 1. Check doc-to-manifest sync and row-level schema compliance
+make verify-docs-sync
+make validate-staging-rows
+
+# 2. Run full verification pipeline and SQLite view summaries
+make verify-all
+
+# 3. Lock staging inputs read-only and seal offline bundle + SHA-256 digest
+make lock-staging
+bash scripts/seal_law_hub_bundle.sh
+bundle.sh
+DOC.nameREADME.mdyt-sponsor-monitor-hub/
+├── .github/
+│   └── workflows/
+│       └── ci-monitor-pipeline.yml
+├── config/
+│   └── one_way_egress_policy.yaml
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   └── youtube_sponsor.schema.json
+├── pipelines/
+│   └── ingest_yt_sponsors.py
+├── tests/
+│   └── test_yt_sponsor_pipeline.py
+├── data/
+│   ├── staging/          # Read-only drop zone (One-Way-In)
+│   └── store/            # Append-only SQLite, JSONL, MANIFEST.sha256
+├── Makefile
+└── README.md
+ci-monitor-pipeline.ymlone_way_egress_policy.yamltest_yt_sponsor_pipeline.pypipeline_id: "adpBetty-global-yt-sponsor-monitor"
+owner: "re1Lucky365"
+architecture_mode: "one_way_in_no_way_out"
+default_effect: "deny"
+
+ingress:
+  zone: "VLAN_20_WORKLOADS"
+  allowed_sources:
+    - "youtube_data_api_v3"
+    - "sponsor_disclosure_feeds"
+    - "adpbetty_telemetry_stream"
+  validation_required: true
+  deduplication: "sha256_canonical"
+
+storage_boundary:
+  zone: "VLAN_30_BACKUP"
+  write_mode: "append_only"
+  egress_permitted: false
+  external_network_access: "blocked"
+  integrity_verification: "MANIFEST.sha256"
+  retention_policy: "immutable_ledger"
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_channel.schema.json",
+  "title": "YouTubeChannelRecord",
+  "type": "object",
+  "required": ["record_id", "channel_id", "handle", "platform", "pipeline_tag", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "handle": { "type": "string", "pattern": "^@[a-zA-Z0-9._-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "platform": { "type": "string", "const": "youtube" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "subscriber_count": { "type": "integer", "minimum": 0 },
+    "video_count": { "type": "integer", "minimum": 0 },
+    "monetization_status": { "type": "string", "enum": ["active", "limited", "demonetized", "unknown"] },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_sponsor.schema.json",
+  "title": "YouTubeSponsorRecord",
+  "type": "object",
+  "required": ["record_id", "sponsor_id", "sponsor_name", "channel_id", "video_id", "pipeline_tag", "status", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sponsor_id": { "type": "string", "minLength": 3 },
+    "sponsor_name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "video_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{11}$" },
+    "disclosure_type": { "type": "string", "enum": ["paid_promotion", "affiliate", "brand_deal", "unverified"] },
+    "deliverable_url": { "type": "string", "format": "uri" },
+    "status": { "type": "string", "enum": ["active", "pending", "completed", "flagged"] },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+#!/usr/bin/env python3
+"""One-Way-In / No-Way-Out YouTube Channel & Sponsor Pipeline (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = BASE_DIR / "schemas"
+STAGING_DIR = BASE_DIR / "data" / "staging"
+STORE_DIR = BASE_DIR / "data" / "store"
+
+
+def canonical_sha256(payload: dict) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("record_id", "ingested_at")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_schema(name: str) -> dict:
+    with open(SCHEMA_DIR / name, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS youtube_channels (
+            record_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            title TEXT,
+            subscriber_count INTEGER,
+            monetization_status TEXT,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS youtube_sponsors (
+            record_id TEXT PRIMARY KEY,
+            sponsor_id TEXT NOT NULL,
+            sponsor_name TEXT NOT NULL,
+            category TEXT,
+            channel_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            disclosure_type TEXT,
+            status TEXT NOT NULL,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE VIEW IF NOT EXISTS sponsor_channel_summary AS
+        SELECT
+            c.handle,
+            c.channel_id,
+            COUNT(s.record_id) AS total_sponsorships,
+            SUM(CASE WHEN s.status = 'active' THEN 1 ELSE 0 END) AS active_deals
+        FROM youtube_channels c
+        LEFT JOIN youtube_sponsors s ON c.channel_id = s.channel_id
+        GROUP BY c.channel_id, c.handle;
+        """
+    )
+    return conn
+
+
+def write_manifest(store_dir: Path) -> None:
+    manifest_path = store_dir / "MANIFEST.sha256"
+    lines = []
+    for file_path in sorted(store_dir.iterdir()):
+        if file_path.is_file() and file_path.name != "MANIFEST.sha256":
+            digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {file_path.name}")
+    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def run_ingestion() -> None:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+
+    channel_schema = load_schema("youtube_channel.schema.json")
+    sponsor_schema = load_schema("youtube_sponsor.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for json_file in sorted(STAGING_DIR.glob("*.json")):
+        records = json.loads(json_file.read_text(encoding="utf-8"))
+        if isinstance(records, dict):
+            records = [records]
+
+        for rec in records:
+            rec.setdefault("pipeline_tag", "adpBetty")
+            rec["ingested_at"] = now_iso
+            rec["record_id"] = canonical_sha256(rec)
+
+            if "sponsor_id" in rec:
+                validate(instance=rec, schema=sponsor_schema)
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO youtube_sponsors
+                    (record_id, sponsor_id, sponsor_name, category, channel_id, video_id, disclosure_type, status, pipeline_tag, ingested_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rec["record_id"],
+                        rec["sponsor_id"],
+                        rec["sponsor_name"],
+                        rec.get("category", "general"),
+                        rec["channel_id"],
+                        rec["video_id"],
+                        rec.get("disclosure_type", "unverified"),
+                        rec["status"],
+                        rec["pipeline_tag"],
+                        rec["ingested_at"],
+                    ),
+                )
+                if cur.rowcount:
+                    with open(STORE_DIR / "youtube_sponsors.jsonl", "a", encoding="utf-8") as jf:
+                        jf.write(json.dumps(rec, sort_keys=True) + "\n")
+            else:
+                validate(instance=rec, schema=channel_schema)
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO youtube_channels
+                    (record_id, channel_id, handle, title, subscriber_count, monetization_status, pipeline_tag, ingested_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rec["record_id"],
+                        rec["channel_id"],
+                        rec["handle"],
+                        rec.get("title", ""),
+                        rec.get("subscriber_count", 0),
+                        rec.get("monetization_status", "unknown"),
+                        rec["pipeline_tag"],
+                        rec["ingested_at"],
+                    ),
+                )
+                if cur.rowcount:
+                    with open(STORE_DIR / "youtube_channels.jsonl", "a", encoding="utf-8") as jf:
+                        jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn.commit()
+
+    # Export summary CSV
+    rows = conn.execute("SELECT * FROM sponsor_channel_summary").fetchall()
+    with open(STORE_DIR / "sponsor_channel_summary.csv", "w", newline="", encoding="utf-8") as cf:
+        writer = csv.writer(cf)
+        writer.writerow(["handle", "channel_id", "total_sponsorships", "active_deals"])
+        writer.writerows(rows)
+
+    conn.close()
+    write_manifest(STORE_DIR)
+
+
+if __name__ == "__main__":
+    run_ingestion()
+.PHONY: ingest verify-manifest lock-staging test
+
+ingest:
+	python3 pipelines/ingest_yt_sponsors.py
+
+verify-manifest:
+	cd data/store && sha256sum -c MANIFEST.sha256
+
+lock-staging:
+	chmod -R a-w data/staging
+
+test:
+	pytest -v
+re1Lucky365/yt-sponsor-monitor-hub/
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   ├── youtube_sponsor.schema.json
+│   ├── hollywood_entertainment.schema.json
+│   └── governance_credentials.schema.json   # NEW: Master keys, badges, permissions, licenses
+├── pipelines/
+│   └── ingest_yt_sponsors.py                # Routes & deduplicates all 4 entity domains
+├── tests/
+│   ├── test_yt_sponsor_hub.py
+│   └── test_governance_credentials.py       # NEW: Schema, view, and tamper tests
+└── data/store/
+    ├── adpbetty_yt_monitor.db
+    ├── governance_credentials.jsonl
+    ├── governance_domain_summary.csv
+    └── MANIFEST.sha256
+CREATE TABLE IF NOT EXISTS governance_credentials (
+    record_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL,
+    credential_category TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_domain TEXT NOT NULL,
+    grant_code TEXT NOT NULL,
+    key_fingerprint_sha256 TEXT,
+    scope TEXT,
+    issuer TEXT NOT NULL,
+    expires_at TEXT,
+    status TEXT NOT NULL,
+    pipeline_tag TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS governance_domain_summary AS
+SELECT
+    subject_domain,
+    credential_category,
+    COUNT(record_id) AS total_credentials,
+    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+    SUM(CASE WHEN status IN ('revoked', 'suspended', 'expired') THEN 1 ELSE 0 END) AS inactive_count
+FROM governance_credentials
+GROUP BY subject_domain, credential_category;
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/governance_credentials.schema.json",
+  "title": "GovernanceCredentialRecord",
+  "type": "object",
+  "required": [
+    "record_id",
+    "credential_id",
+    "credential_category",
+    "subject_id",
+    "subject_domain",
+    "grant_code",
+    "issuer",
+    "status",
+    "pipeline_tag",
+    "ingested_at"
+  ],
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "credential_id": { "type": "string", "minLength": 1 },
+    "credential_category": {
+      "type": "string",
+      "enum": ["master_key", "badge", "permission", "license"]
+    },
+    "subject_id": { "type": "string", "minLength": 1 },
+    "subject_domain": {
+      "type": "string",
+      "enum": ["youtube_channel", "youtube_sponsor", "hollywood_entertainment", "system_operator"]
+    },
+    "grant_code": { "type": "string", "minLength": 1 },
+    "key_fingerprint_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "scope": { "type": "string" },
+    "issuer": { "type": "string", "minLength": 1 },
+    "expires_at": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["active", "pending", "suspended", "revoked", "expired"]
+    },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "credential_category": { "const": "master_key" } }
+      },
+      "then": {
+        "required": ["key_fingerprint_sha256"]
+      }
+    }
+  ],
+  "additionalProperties": false
+}
+[
+  {
+    "credential_id": "MK-ADPBETTY-ROOT-01",
+    "credential_category": "master_key",
+    "subject_id": "re1Lucky365",
+    "subject_domain": "system_operator",
+    "grant_code": "MASTER_SIGNING_AUTHORITY",
+    "key_fingerprint_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope": "manifest_sign_and_lock",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-YT-PARTNER-01",
+    "credential_category": "badge",
+    "subject_id": "UC_TEST_001",
+    "subject_domain": "youtube_channel",
+    "grant_code": "VERIFIED_OFFICIAL_CHANNEL",
+    "scope": "youtube_partner_program",
+    "issuer": "YouTube-Trust-Verification",
+    "status": "active"
+  },
+  {
+    "credential_id": "PRM-SPONSOR-DISCLOSE-01",
+    "credential_category": "permission",
+    "subject_id": "SP_STUDIO_99",
+    "subject_domain": "youtube_sponsor",
+    "grant_code": "PAID_PROMOTION_PLACEMENT_OK",
+    "scope": "video_sponsorship_integration",
+    "issuer": "FTC-Disclosure-Compliance",
+    "status": "active"
+  },
+  {
+    "credential_id": "LIC-HW-SYNC-2026-01",
+    "credential_category": "license",
+    "subject_id": "HW_FILM_2026_01",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "GLOBAL_TRAILER_SYNC_AND_CLIP_RIGHTS",
+    "scope": "theatrical_and_digital_promo",
+    "issuer": "Apex-Pictures-Legal",
+    "expires_at": "2027-12-31T23:59:59Z",
+    "status": "active"
+  }
+]
+            elif "credential_id" in rec and "credential_category" in rec:
+                validate(instance=rec, schema=governance_schema)
+                with conn:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO governance_credentials
+                        (record_id, credential_id, credential_category, subject_id, subject_domain,
+                         grant_code, key_fingerprint_sha256, scope, issuer, expires_at, status,
+                         pipeline_tag, ingested_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            rec["record_id"],
+                            rec["credential_id"],
+                            rec["credential_category"],
+                            rec["subject_id"],
+                            rec["subject_domain"],
+                            rec["grant_code"],
+                            rec.get("key_fingerprint_sha256", ""),
+                            rec.get("scope", "read_only"),
+                            rec["issuer"],
+                            rec.get("expires_at", ""),
+                            rec["status"],
+                            rec["pipeline_tag"],
+                            rec["ingested_at"],
+                        ),
+                    )
+                if cur.rowcount == 1:
+                    append_jsonl(STORE_DIR / "governance_credentials.jsonl", rec)
+                    inserted_total += 1
+2027-12-31T23:59:59Zimport json
+import sqlite3
+from pathlib import Path
+import pytest
+from jsonschema import ValidationError
+import pipelines.ingest_yt_sponsors as pipeline
+
+
+@pytest.fixture
+def isolated_gov_hub(tmp_path, monkeypatch):
+    schemas_dir = tmp_path / "schemas"
+    staging_dir = tmp_path / "data" / "staging"
+    store_dir = tmp_path / "data" / "store"
+    schemas_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+    store_dir.mkdir(parents=True)
+
+    real_schemas = Path(__file__).resolve().parent.parent / "schemas"
+    for schema_file in real_schemas.glob("*.json"):
+        (schemas_dir / schema_file.name).write_text(
+            schema_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+    monkeypatch.setattr(pipeline, "SCHEMA_DIR", schemas_dir)
+    monkeypatch.setattr(pipeline, "STAGING_DIR", staging_dir)
+    monkeypatch.setattr(pipeline, "STORE_DIR", store_dir)
+    return staging_dir, store_dir
+
+
+def test_master_keys_badges_permissions_licenses_ingestion(isolated_gov_hub):
+    staging_dir, store_dir = isolated_gov_hub
+    records = [
+        {
+            "credential_id": "MK-01",
+            "credential_category": "master_key",
+            "subject_id": "re1Lucky365",
+            "subject_domain": "system_operator",
+            "grant_code": "ROOT_SEAL",
+            "key_fingerprint_sha256": "a" * 64,
+            "issuer": "adpBetty",
+            "status": "active",
+        },
+        {
+            "credential_id": "BDG-01",
+            "credential_category": "badge",
+            "subject_id": "UC_001",
+            "subject_domain": "youtube_channel",
+            "grant_code": "VERIFIED_CREATOR",
+            "issuer": "YouTube",
+            "status": "active",
+        },
+        {
+            "credential_id": "PRM-01",
+            "credential_category": "permission",
+            "subject_id": "SP_001",
+            "subject_domain": "youtube_sponsor",
+            "grant_code": "CAMPAIGN_PUBLISH",
+            "issuer": "BrandCompliance",
+            "status": "active",
+        },
+        {
+            "credential_id": "LIC-01",
+            "credential_category": "license",
+            "subject_id": "HW_001",
+            "subject_domain": "hollywood_entertainment",
+            "grant_code": "MASTER_SYNC_RIGHTS",
+            "issuer": "StudioLegal",
+            "status": "active",
+        },
+    ]
+    (staging_dir / "gov.json").write_text(json.dumps(records), encoding="utf-8")
+
+    pipeline.run_ingestion()
+    pipeline.run_ingestion()  # Verify idempotency
+
+    conn = sqlite3.connect(store_dir / "adpbetty_yt_monitor.db")
+    summary = conn.execute("SELECT * FROM governance_domain_summary").fetchall()
+    conn.close()
+
+    assert len(summary) == 4
+    jsonl_lines = (store_dir / "governance_credentials.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(jsonl_lines) == 4
+
+
+def test_master_key_requires_sha256_fingerprint(isolated_gov_hub):
+    staging_dir, _ = isolated_gov_hub
+    invalid_mk = {
+        "credential_id": "MK-MISSING-FP",
+        "credential_category": "master_key",
+        "subject_id": "re1Lucky365",
+        "subject_domain": "system_operator",
+        "grant_code": "ROOT_SEAL",
+        "issuer": "adpBetty",
+        "status": "active",
+    }
+    (staging_dir / "bad_mk.json").write_text(json.dumps(invalid_mk), encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        pipeline.run_ingestion()
+re1Lucky365/yt-sponsor-monitor-hub/
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   ├── youtube_sponsor.schema.json
+│   ├── hollywood_entertainment.schema.json
+│   ├── governance_credentials.schema.json
+│   └── truth_finder_audit.schema.json          # NEW: All-in-One Truth Finder ("Catch Them All in the Act")
+├── pipelines/
+│   ├── ingest_yt_sponsors.py                   # Routes all 5 domains atomically
+│   └── truth_finder_audit.py                   # NEW: Cross-domain contradiction, spoofing & unauthorized-act detector
+├── tests/
+│   ├── test_yt_sponsor_hub.py
+│   ├── test_governance_credentials.py
+│   └── test_truth_finder_audit.py              # NEW: Forensic detection & tamper tests
+├── data/store/
+│   ├── adpbetty_yt_monitor.db
+│   ├── truth_finder_findings.jsonl
+│   ├── truth_finder_forensic_report.csv
+│   └── MANIFEST.sha256
+└── Makefile
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/truth_finder_audit.schema.json",
+  "title": "TruthFinderAuditRecord",
+  "type": "object",
+  "required": [
+    "record_id",
+    "finding_id",
+    "rule_code",
+    "severity",
+    "subject_id",
+    "subject_domain",
+    "evidence_hash_sha256",
+    "verdict",
+    "detected_act",
+    "pipeline_tag",
+    "ingested_at"
+  ],
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "finding_id": { "type": "string", "minLength": 1 },
+    "rule_code": {
+      "type": "string",
+      "enum": [
+        "UNLICENSED_HOLLYWOOD_TIE_IN",
+        "REVOKED_OR_EXPIRED_CREDENTIAL_IN_USE",
+        "UNVERIFIED_SPONSOR_DISCLOSURE",
+        "MISSING_MASTER_KEY_ATTESTATION",
+        "SHADOW_CHANNEL_IMPERSONATION",
+        "PERMISSION_SCOPE_ESCALATION"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "high", "medium", "low"]
+    },
+    "subject_id": { "type": "string", "minLength": 1 },
+    "subject_domain": {
+      "type": "string",
+      "enum": [
+        "youtube_channel",
+        "youtube_sponsor",
+        "hollywood_entertainment",
+        "governance_credentials",
+        "system_operator"
+      ]
+    },
+    "related_credential_id": { "type": "string" },
+    "evidence_hash_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "verdict": {
+      "type": "string",
+      "enum": ["CAUGHT_IN_THE_ACT", "VERIFIED_CLEAN", "QUARANTINED"]
+    },
+    "detected_act": { "type": "string", "minLength": 1 },
+    "classification_tier": { "type": "string", "const": "TOP_SECRET_TIER_4" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}
+CREATE TABLE IF NOT EXISTS truth_finder_findings (
+    record_id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    rule_code TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_domain TEXT NOT NULL,
+    related_credential_id TEXT,
+    evidence_hash_sha256 TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    detected_act TEXT NOT NULL,
+    pipeline_tag TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS truth_finder_caught_in_the_act AS
+SELECT
+    f.finding_id,
+    f.rule_code,
+    f.severity,
+    f.subject_domain,
+    f.subject_id,
+    f.related_credential_id,
+    f.verdict,
+    f.detected_act,
+    f.evidence_hash_sha256,
+    g.credential_category,
+    g.grant_code,
+    g.status AS credential_status,
+    f.ingested_at
+FROM truth_finder_findings f
+LEFT JOIN governance_credentials g
+    ON f.related_credential_id = g.credential_id
+WHERE f.verdict = 'CAUGHT_IN_THE_ACT';
+#!/usr/bin/env python3
+"""All-in-One Truth Finder ('Catch Them All in the Act') Forensic Engine (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+from pipelines.ingest_yt_sponsors import (
+    STORE_DIR,
+    append_jsonl,
+    canonical_sha256,
+    init_db,
+    load_schema,
+    write_manifest,
+)
+
+
+def evidence_digest(payload: dict) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def run_truth_finder() -> int:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    truth_schema = load_schema("truth_finder_audit.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Load active governance credentials indexed by (subject_id, credential_category)
+    active_creds: dict[tuple[str, str], list[dict]] = {}
+    all_creds: dict[str, dict] = {}
+    for row in conn.execute(
+        """
+        SELECT credential_id, credential_category, subject_id, subject_domain,
+               grant_code, key_fingerprint_sha256, scope, issuer, expires_at, status
+        FROM governance_credentials
+        """
+    ).fetchall():
+        cred = {
+            "credential_id": row[0],
+            "credential_category": row[1],
+            "subject_id": row[2],
+            "subject_domain": row[3],
+            "grant_code": row[4],
+            "key_fingerprint_sha256": row[5],
+            "scope": row[6],
+            "issuer": row[7],
+            "expires_at": row[8],
+            "status": row[9],
+        }
+        all_creds[cred["credential_id"]] = cred
+        if cred["status"] == "active":
+            active_creds.setdefault((cred["subject_id"], cred["credential_category"]), []).append(cred)
+
+    candidates: list[dict] = []
+
+    # Rule 1: Catch Hollywood active campaigns lacking an active license
+    for entity_id, entity_type, title, studio, status in conn.execute(
+        "SELECT entity_id, entity_type, title_or_name, studio_or_agency, status FROM hollywood_entertainment"
+    ).fetchall():
+        if status == "active_campaign" and not active_creds.get((entity_id, "license")):
+            candidates.append(
+                {
+                    "finding_id": f"TF-HW-LIC-{entity_id}",
+                    "rule_code": "UNLICENSED_HOLLYWOOD_TIE_IN",
+                    "severity": "critical",
+                    "subject_id": entity_id,
+                    "subject_domain": "hollywood_entertainment",
+                    "evidence_hash_sha256": evidence_digest(
+                        {"entity_id": entity_id, "title": title, "studio": studio, "status": status}
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Active Hollywood {entity_type} '{title}' ({studio}) running without an active license.",
+                }
+            )
+
+    # Rule 2: Catch YouTube sponsors running active deals without disclosure or permission
+    for sponsor_id, sponsor_name, channel_id, video_id, disclosure, status in conn.execute(
+        "SELECT sponsor_id, sponsor_name, channel_id, video_id, disclosure_type, status FROM youtube_sponsors"
+    ).fetchall():
+        if status == "active" and (
+            disclosure == "unverified" or not active_creds.get((sponsor_id, "permission"))
+        ):
+            candidates.append(
+                {
+                    "finding_id": f"TF-SP-PRM-{sponsor_id}-{video_id}",
+                    "rule_code": "UNVERIFIED_SPONSOR_DISCLOSURE",
+                    "severity": "high",
+                    "subject_id": sponsor_id,
+                    "subject_domain": "youtube_sponsor",
+                    "evidence_hash_sha256": evidence_digest(
+                        {
+                            "sponsor_id": sponsor_id,
+                            "video_id": video_id,
+                            "disclosure": disclosure,
+                            "status": status,
+                        }
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Sponsor '{sponsor_name}' active on video '{video_id}' with disclosure='{disclosure}' or missing active permission.",
+                }
+            )
+
+    # Rule 3: Catch partner_active YouTube channels lacking an active verification badge
+    for channel_id, handle, monetization in conn.execute(
+        "SELECT channel_id, handle, monetization_status FROM youtube_channels"
+    ).fetchall():
+        if monetization == "partner_active" and not active_creds.get((channel_id, "badge")):
+            candidates.append(
+                {
+                    "finding_id": f"TF-CH-BDG-{channel_id}",
+                    "rule_code": "SHADOW_CHANNEL_IMPERSONATION",
+                    "severity": "high",
+                    "subject_id": channel_id,
+                    "subject_domain": "youtube_channel",
+                    "evidence_hash_sha256": evidence_digest(
+                        {"channel_id": channel_id, "handle": handle, "monetization": monetization}
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Channel '{handle}' ({channel_id}) claims partner_active without an active verification badge.",
+                }
+            )
+
+    # Rule 4: Catch revoked/suspended/expired master keys, badges, permissions, or licenses
+    for cred_id, cred in all_creds.items():
+        if cred["status"] in ("revoked", "suspended", "expired"):
+            candidates.append(
+                {
+                    "finding_id": f"TF-CRED-STAT-{cred_id}",
+                    "rule_code": "REVOKED_OR_EXPIRED_CREDENTIAL_IN_USE",
+                    "severity": "critical" if cred["credential_category"] == "master_key" else "medium",
+                    "subject_id": cred["subject_id"],
+                    "subject_domain": "governance_credentials",
+                    "related_credential_id": cred_id,
+                    "evidence_hash_sha256": evidence_digest(cred),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"{cred['credential_category']} '{cred_id}' for '{cred['subject_id']}' is in '{cred['status']}' state.",
+                }
+            )
+
+    inserted = 0
+    for item in candidates:
+        item["pipeline_tag"] = "adpBetty"
+        item["ingested_at"] = now_iso
+        item["record_id"] = canonical_sha256(item)
+        validate(instance=item, schema=truth_schema)
+
+        with conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO truth_finder_findings
+                (record_id, finding_id, rule_code, severity, subject_id, subject_domain,
+                 related_credential_id, evidence_hash_sha256, verdict, detected_act,
+                 pipeline_tag, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item["record_id"],
+                    item["finding_id"],
+                    item["rule_code"],
+                    item["severity"],
+                    item["subject_id"],
+                    item["subject_domain"],
+                    item.get("related_credential_id", ""),
+                    item["evidence_hash_sha256"],
+                    item["verdict"],
+                    item["detected_act"],
+                    item["pipeline_tag"],
+                    item["ingested_at"],
+                ),
+            )
+        if cur.rowcount == 1:
+            append_jsonl(STORE_DIR / "truth_finder_findings.jsonl", item)
+            inserted += 1
+
+    report_rows = conn.execute("SELECT * FROM truth_finder_caught_in_the_act").fetchall()
+    conn.close()
+
+    report_csv = STORE_DIR / "truth_finder_forensic_report.csv"
+    if inserted > 0 or not report_csv.exists():
+        with open(report_csv, "w", newline="", encoding="utf-8") as cf:
+            writer = csv.writer(cf)
+            writer.writerow(
+                [
+                    "finding_id",
+                    "rule_code",
+                    "severity",
+                    "subject_domain",
+                    "subject_id",
+                    "related_credential_id",
+                    "verdict",
+                    "detected_act",
+                    "evidence_hash_sha256",
+                    "credential_category",
+                    "grant_code",
+                    "credential_status",
+                    "ingested_at",
+                ]
+            )
+            writer.writerows(report_rows)
+
+    write_manifest(STORE_DIR)
+    return inserted
+
+
+if __name__ == "__main__":
+    count = run_truth_finder()
+    print(f"Truth Finder audit complete. New findings sealed: {count}")
+import json
+import sqlite3
+from pathlib import Path
+import pytest
+import pipelines.ingest_yt_sponsors as pipeline
+import pipelines.truth_finder_audit as truth_finder
+
+
+@pytest.fixture
+def isolated_truth_hub(tmp_path, monkeypatch):
+    schemas_dir = tmp_path / "schemas"
+    staging_dir = tmp_path / "data" / "staging"
+    store_dir = tmp_path / "data" / "store"
+    schemas_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+    store_dir.mkdir(parents=True)
+
+    real_schemas = Path(__file__).resolve().parent.parent / "schemas"
+    for schema_file in real_schemas.glob("*.json"):
+        (schemas_dir / schema_file.name).write_text(
+            schema_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+    monkeypatch.setattr(pipeline, "SCHEMA_DIR", schemas_dir)
+    monkeypatch.setattr(pipeline, "STAGING_DIR", staging_dir)
+    monkeypatch.setattr(pipeline, "STORE_DIR", store_dir)
+    monkeypatch.setattr(truth_finder, "STORE_DIR", store_dir)
+    return staging_dir, store_dir
+
+
+def test_truth_finder_catches_unlicensed_and_revoked_acts(isolated_truth_hub):
+    staging_dir, store_dir = isolated_truth_hub
+
+    payload = [
+        {
+            "channel_id": "UC_ROGUE_01",
+            "handle": "@RogueMovieLeaks",
+            "monetization_status": "partner_active",
+        },
+        {
+            "sponsor_id": "SP_UNVERIFIED_01",
+            "sponsor_name": "ShadowPromo LLC",
+            "channel_id": "UC_ROGUE_01",
+            "video_id": "VID_999",
+            "disclosure_type": "unverified",
+            "status": "active",
+        },
+        {
+            "entity_id": "HW_UNLICENSED_01",
+            "entity_type": "production",
+            "title_or_name": "Operation Blackout",
+            "studio_or_agency": "Mirage Films",
+            "linked_channel_id": "UC_ROGUE_01",
+            "linked_sponsor_id": "SP_UNVERIFIED_01",
+            "status": "active_campaign",
+        },
+        {
+            "credential_id": "MK-REVOKED-09",
+            "credential_category": "master_key",
+            "subject_id": "rogue_operator",
+            "subject_domain": "system_operator",
+            "grant_code": "MASTER_SIGNING_AUTHORITY",
+            "key_fingerprint_sha256": "f" * 64,
+            "issuer": "adpBetty-Governance-CA",
+            "status": "revoked",
+        },
+    ]
+    (staging_dir / "rogue_batch.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    pipeline.run_ingestion()
+    new_findings = truth_finder.run_truth_finder()
+    assert new_findings == 4
+
+    # Second run must be 100% idempotent
+    assert truth_finder.run_truth_finder() == 0
+
+    conn = sqlite3.connect(store_dir / "adpbetty_yt_monitor.db")
+    caught = conn.execute("SELECT rule_code, verdict FROM truth_finder_caught_in_the_act").fetchall()
+    conn.close()
+
+    assert len(caught) == 4
+    assert all(row[1] == "CAUGHT_IN_THE_ACT" for row in caught)
+    assert (store_dir / "truth_finder_forensic_report.csv").exists()
+.PHONY: ingest truth-audit verify-manifest lock-staging unlock-staging seal-bundle verify-all test
+
+ingest:
+	python3 pipelines/ingest_yt_sponsors.py
+
+truth-audit:
+	python3 -m pipelines.truth_finder_audit
+
+verify-manifest:
+	cd data/store && (command -v sha256sum >/dev/null 2>&1 && sha256sum -c MANIFEST.sha256 || shasum -a 256 -c MANIFEST.sha256)
+
+lock-staging:
+	chmod -R a-w data/staging
+
+unlock-staging:
+	chmod -R u+w data/staging
+
+seal-bundle:
+	bash scripts/seal_yt_hub_bundle.sh
+
+test:
+	pytest -v
+
+verify-all: ingest truth-audit verify-manifest test lock-staging
+bundle.shfile.namef.verdictg.statusingest_yt_sponsors.pyhttps://json-schema.org/draft/2020-12/schemaingest_yt_sponsors.pyyoutube_channel.schema.jsonyoutube_sponsor.schema.jsonuse candle_core::{display, safetensors, utils, Device, Result, Tensor};
+use std::collections::HashMap;
+
+fn main() -> Result<()> {
+    println!(
+        "threads={}, cuda={}, metal={}, avx={}, neon={}",
+        utils::get_num_threads(),
+        utils::cuda_is_available(),
+        utils::metal_is_available(),
+        utils::with_avx(),
+        utils::with_neon(),
+    );
+
+    display::set_print_options_short();
+    display::set_precision(4);
+
+    let device = Device::Cpu;
+    let weights = Tensor::arange(0f32, 6f32, &device)?.reshape((2, 3))?;
+
+    let mut to_save = HashMap::new();
+    to_save.insert("weights".to_string(), weights);
+
+    let out_path = std::env::temp_dir().join("candle_weights.safetensors");
+    safetensors::save(&to_save, &out_path)?;
+
+    let loaded = safetensors::load(&out_path, &device)?;
+    println!("loaded keys: {:?}", loaded.keys().collect::<Vec<_>>());
+    println!("weights:\n{}", loaded["weights"]);
+
+    Ok(())
+}
+Re1Lucky365/yt-sponsor-monitor-hub/
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   ├── youtube_sponsor.schema.json
+│   ├── hollywood_entertainment.schema.json
+│   ├── governance_credentials.schema.json
+│   └── truth_finder_audit.schema.json          # NEW: All-in-One Truth Finder ("Catch Them All in the Act")
+├── pipelines/
+│   ├── ingest_yt_sponsors.py                   # Routes all 5 domains atomically
+│   └── truth_finder_audit.py                   # NEW: Cross-domain contradiction, spoofing & unauthorized-act detector
+├── tests/
+│   ├── test_yt_sponsor_hub.py
+│   ├── test_governance_credentials.py
+│   └── test_truth_finder_audit.py              # NEW: Forensic detection & tamper tests
+├── data/store/
+│   ├── adpbetty_yt_monitor.db
+│   ├── truth_finder_findings.jsonl
+│   ├── truth_finder_forensic_report.csv
+│   └── MANIFEST.sha256
+└── Makefile
+re1Lucky365/yt-sponsor-monitor-hub/
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   ├── youtube_sponsor.schema.json
+│   ├── hollywood_entertainment.schema.json
+│   ├── governance_credentials.schema.json
+│   └── truth_finder_audit.schema.json          # NEW: All-in-One Truth Finder ("Catch Them All in the Act")
+├── pipelines/
+│   ├── ingest_yt_sponsors.py                   # Routes all 5 domains atomically
+│   └── truth_finder_audit.py                   # NEW: Cross-domain contradiction, spoofing & unauthorized-act detector
+├── tests/
+│   ├── test_yt_sponsor_hub.py
+│   ├── test_governance_credentials.py
+│   └── test_truth_finder_audit.py              # NEW: Forensic detection & tamper tests
+├── data/store/
+│   ├── adpbetty_yt_monitor.db
+│   ├── truth_finder_findings.jsonl
+│   ├── truth_finder_forensic_report.csv
+│   └── MANIFEST.sha256
+└── Makefile
+youtube_channel.schema.json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/truth_finder_audit.schema.json",
+  "title": "TruthFinderAuditRecord",
+  "type": "object",
+  "required": [
+    "record_id",
+    "finding_id",
+    "rule_code",
+    "severity",
+    "subject_id",
+    "subject_domain",
+    "evidence_hash_sha256",
+    "verdict",
+    "detected_act",
+    "pipeline_tag",
+    "ingested_at"
+  ],
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "finding_id": { "type": "string", "minLength": 1 },
+    "rule_code": {
+      "type": "string",
+      "enum": [
+        "UNLICENSED_HOLLYWOOD_TIE_IN",
+        "REVOKED_OR_EXPIRED_CREDENTIAL_IN_USE",
+        "UNVERIFIED_SPONSOR_DISCLOSURE",
+        "MISSING_MASTER_KEY_ATTESTATION",
+        "SHADOW_CHANNEL_IMPERSONATION",
+        "PERMISSION_SCOPE_ESCALATION"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "high", "medium", "low"]
+    },
+    "subject_id": { "type": "string", "minLength": 1 },
+    "subject_domain": {
+      "type": "string",
+      "enum": [
+        "youtube_channel",
+        "youtube_sponsor",
+        "hollywood_entertainment",
+        "governance_credentials",
+        "system_operator"
+      ]
+    },
+    "related_credential_id": { "type": "string" },
+    "evidence_hash_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "verdict": {
+      "type": "string",
+      "enum": ["CAUGHT_IN_THE_ACT", "VERIFIED_CLEAN", "QUARANTINED"]
+    },
+    "detected_act": { "type": "string", "minLength": 1 },
+    "classification_tier": { "type": "string", "const": "TOP_SECRET_TIER_4" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}
+https://json-schema.org/draft/2020-12/schema
+CREATE TABLE IF NOT EXISTS truth_finder_findings (
+    record_id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    rule_code TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_domain TEXT NOT NULL,
+    related_credential_id TEXT,
+    evidence_hash_sha256 TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    detected_act TEXT NOT NULL,
+    pipeline_tag TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS truth_finder_caught_in_the_act AS
+SELECT
+    f.finding_id,
+    f.rule_code,
+    f.severity,
+    f.subject_domain,
+    f.subject_id,
+    f.related_credential_id,
+    f.verdict,
+    f.detected_act,
+    f.evidence_hash_sha256,
+    g.credential_category,
+    g.grant_code,
+    g.status AS credential_status,
+    f.ingested_at
+FROM truth_finder_findings f
+LEFT JOIN governance_credentials g
+    ON f.related_credential_id = g.credential_id
+WHERE f.verdict = 'CAUGHT_IN_THE_ACT';
+CREATE TABLE IF NOT EXISTS truth_finder_findings (
+    record_id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    rule_code TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_domain TEXT NOT NULL,
+    related_credential_id TEXT,
+    evidence_hash_sha256 TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    detected_act TEXT NOT NULL,
+    pipeline_tag TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS truth_finder_caught_in_the_act AS
+SELECT
+    f.finding_id,
+    f.rule_code,
+    f.severity,
+    f.subject_domain,
+    f.subject_id,
+    f.related_credential_id,
+    f.verdict,
+    f.detected_act,
+    f.evidence_hash_sha256,
+    g.credential_category,
+    g.grant_code,
+    g.status AS credential_status,
+    f.ingested_at
+FROM truth_finder_findings f
+LEFT JOIN governance_credentials g
+    ON f.related_credential_id = g.credential_id
+WHERE f.verdict = 'CAUGHT_IN_THE_ACT';
+g.status
+f.verdict
+#!/usr/bin/env python3
+"""All-in-One Truth Finder ('Catch Them All in the Act') Forensic Engine (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+from pipelines.ingest_yt_sponsors import (
+    STORE_DIR,
+    append_jsonl,
+    canonical_sha256,
+    init_db,
+    load_schema,
+    write_manifest,
+)
+
+
+def evidence_digest(payload: dict) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def run_truth_finder() -> int:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    truth_schema = load_schema("truth_finder_audit.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Load active governance credentials indexed by (subject_id, credential_category)
+    active_creds: dict[tuple[str, str], list[dict]] = {}
+    all_creds: dict[str, dict] = {}
+    for row in conn.execute(
+        """
+        SELECT credential_id, credential_category, subject_id, subject_domain,
+               grant_code, key_fingerprint_sha256, scope, issuer, expires_at, status
+        FROM governance_credentials
+        """
+    ).fetchall():
+        cred = {
+            "credential_id": row[0],
+            "credential_category": row[1],
+            "subject_id": row[2],
+            "subject_domain": row[3],
+            "grant_code": row[4],
+            "key_fingerprint_sha256": row[5],
+            "scope": row[6],
+            "issuer": row[7],
+            "expires_at": row[8],
+            "status": row[9],
+        }
+        all_creds[cred["credential_id"]] = cred
+        if cred["status"] == "active":
+            active_creds.setdefault((cred["subject_id"], cred["credential_category"]), []).append(cred)
+
+    candidates: list[dict] = []
+
+    # Rule 1: Catch Hollywood active campaigns lacking an active license
+    for entity_id, entity_type, title, studio, status in conn.execute(
+        "SELECT entity_id, entity_type, title_or_name, studio_or_agency, status FROM hollywood_entertainment"
+    ).fetchall():
+        if status == "active_campaign" and not active_creds.get((entity_id, "license")):
+            candidates.append(
+                {
+                    "finding_id": f"TF-HW-LIC-{entity_id}",
+                    "rule_code": "UNLICENSED_HOLLYWOOD_TIE_IN",
+                    "severity": "critical",
+                    "subject_id": entity_id,
+                    "subject_domain": "hollywood_entertainment",
+                    "evidence_hash_sha256": evidence_digest(
+                        {"entity_id": entity_id, "title": title, "studio": studio, "status": status}
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Active Hollywood {entity_type} '{title}' ({studio}) running without an active license.",
+                }
+            )
+
+    # Rule 2: Catch YouTube sponsors running active deals without disclosure or permission
+    for sponsor_id, sponsor_name, channel_id, video_id, disclosure, status in conn.execute(
+        "SELECT sponsor_id, sponsor_name, channel_id, video_id, disclosure_type, status FROM youtube_sponsors"
+    ).fetchall():
+        if status == "active" and (
+            disclosure == "unverified" or not active_creds.get((sponsor_id, "permission"))
+        ):
+            candidates.append(
+                {
+                    "finding_id": f"TF-SP-PRM-{sponsor_id}-{video_id}",
+                    "rule_code": "UNVERIFIED_SPONSOR_DISCLOSURE",
+                    "severity": "high",
+                    "subject_id": sponsor_id,
+                    "subject_domain": "youtube_sponsor",
+                    "evidence_hash_sha256": evidence_digest(
+                        {
+                            "sponsor_id": sponsor_id,
+                            "video_id": video_id,
+                            "disclosure": disclosure,
+                            "status": status,
+                        }
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Sponsor '{sponsor_name}' active on video '{video_id}' with disclosure='{disclosure}' or missing active permission.",
+                }
+            )
+
+    # Rule 3: Catch partner_active YouTube channels lacking an active verification badge
+    for channel_id, handle, monetization in conn.execute(
+        "SELECT channel_id, handle, monetization_status FROM youtube_channels"
+    ).fetchall():
+        if monetization == "partner_active" and not active_creds.get((channel_id, "badge")):
+            candidates.append(
+                {
+                    "finding_id": f"TF-CH-BDG-{channel_id}",
+                    "rule_code": "SHADOW_CHANNEL_IMPERSONATION",
+                    "severity": "high",
+                    "subject_id": channel_id,
+                    "subject_domain": "youtube_channel",
+                    "evidence_hash_sha256": evidence_digest(
+                        {"channel_id": channel_id, "handle": handle, "monetization": monetization}
+                    ),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"Channel '{handle}' ({channel_id}) claims partner_active without an active verification badge.",
+                }
+            )
+
+    # Rule 4: Catch revoked/suspended/expired master keys, badges, permissions, or licenses
+    for cred_id, cred in all_creds.items():
+        if cred["status"] in ("revoked", "suspended", "expired"):
+            candidates.append(
+                {
+                    "finding_id": f"TF-CRED-STAT-{cred_id}",
+                    "rule_code": "REVOKED_OR_EXPIRED_CREDENTIAL_IN_USE",
+                    "severity": "critical" if cred["credential_category"] == "master_key" else "medium",
+                    "subject_id": cred["subject_id"],
+                    "subject_domain": "governance_credentials",
+                    "related_credential_id": cred_id,
+                    "evidence_hash_sha256": evidence_digest(cred),
+                    "verdict": "CAUGHT_IN_THE_ACT",
+                    "detected_act": f"{cred['credential_category']} '{cred_id}' for '{cred['subject_id']}' is in '{cred['status']}' state.",
+                }
+            )
+
+    inserted = 0
+    for item in candidates:
+        item["pipeline_tag"] = "adpBetty"
+        item["ingested_at"] = now_iso
+        item["record_id"] = canonical_sha256(item)
+        validate(instance=item, schema=truth_schema)
+
+        with conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO truth_finder_findings
+                (record_id, finding_id, rule_code, severity, subject_id, subject_domain,
+                 related_credential_id, evidence_hash_sha256, verdict, detected_act,
+                 pipeline_tag, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item["record_id"],
+                    item["finding_id"],
+                    item["rule_code"],
+                    item["severity"],
+                    item["subject_id"],
+                    item["subject_domain"],
+                    item.get("related_credential_id", ""),
+                    item["evidence_hash_sha256"],
+                    item["verdict"],
+                    item["detected_act"],
+                    item["pipeline_tag"],
+                    item["ingested_at"],
+                ),
+            )
+        if cur.rowcount == 1:
+            append_jsonl(STORE_DIR / "truth_finder_findings.jsonl", item)
+            inserted += 1
+
+    report_rows = conn.execute("SELECT * FROM truth_finder_caught_in_the_act").fetchall()
+    conn.close()
+
+    report_csv = STORE_DIR / "truth_finder_forensic_report.csv"
+    if inserted > 0 or not report_csv.exists():
+        with open(report_csv, "w", newline="", encoding="utf-8") as cf:
+            writer = csv.writer(cf)
+            writer.writerow(
+                [
+                    "finding_id",
+                    "rule_code",
+                    "severity",
+                    "subject_domain",
+                    "subject_id",
+                    "related_credential_id",
+                    "verdict",
+                    "detected_act",
+                    "evidence_hash_sha256",
+                    "credential_category",
+                    "grant_code",
+                    "credential_status",
+                    "ingested_at",
+                ]
+            )
+            writer.writerows(report_rows)
+
+    write_manifest(STORE_DIR)
+    return inserted
+
+
+if __name__ == "__main__":
+    count = run_truth_finder()
+    print(f"Truth Finder audit complete. New findings sealed: {count}")
+import json
+import sqlite3
+from pathlib import Path
+import pytest
+import pipelines.ingest_yt_sponsors as pipeline
+import pipelines.truth_finder_audit as truth_finder
+
+
+@pytest.fixture
+def isolated_truth_hub(tmp_path, monkeypatch):
+    schemas_dir = tmp_path / "schemas"
+    staging_dir = tmp_path / "data" / "staging"
+    store_dir = tmp_path / "data" / "store"
+    schemas_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+    store_dir.mkdir(parents=True)
+
+    real_schemas = Path(__file__).resolve().parent.parent / "schemas"
+    for schema_file in real_schemas.glob("*.json"):
+        (schemas_dir / schema_file.name).write_text(
+            schema_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+    monkeypatch.setattr(pipeline, "SCHEMA_DIR", schemas_dir)
+    monkeypatch.setattr(pipeline, "STAGING_DIR", staging_dir)
+    monkeypatch.setattr(pipeline, "STORE_DIR", store_dir)
+    monkeypatch.setattr(truth_finder, "STORE_DIR", store_dir)
+    return staging_dir, store_dir
+
+
+def test_truth_finder_catches_unlicensed_and_revoked_acts(isolated_truth_hub):
+    staging_dir, store_dir = isolated_truth_hub
+
+    payload = [
+        {
+            "channel_id": "UC_ROGUE_01",
+            "handle": "@RogueMovieLeaks",
+            "monetization_status": "partner_active",
+        },
+        {
+            "sponsor_id": "SP_UNVERIFIED_01",
+            "sponsor_name": "ShadowPromo LLC",
+            "channel_id": "UC_ROGUE_01",
+            "video_id": "VID_999",
+            "disclosure_type": "unverified",
+            "status": "active",
+        },
+        {
+            "entity_id": "HW_UNLICENSED_01",
+            "entity_type": "production",
+            "title_or_name": "Operation Blackout",
+            "studio_or_agency": "Mirage Films",
+            "linked_channel_id": "UC_ROGUE_01",
+            "linked_sponsor_id": "SP_UNVERIFIED_01",
+            "status": "active_campaign",
+        },
+        {
+            "credential_id": "MK-REVOKED-09",
+            "credential_category": "master_key",
+            "subject_id": "rogue_operator",
+            "subject_domain": "system_operator",
+            "grant_code": "MASTER_SIGNING_AUTHORITY",
+            "key_fingerprint_sha256": "f" * 64,
+            "issuer": "adpBetty-Governance-CA",
+            "status": "revoked",
+        },
+    ]
+    (staging_dir / "rogue_batch.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    pipeline.run_ingestion()
+    new_findings = truth_finder.run_truth_finder()
+    assert new_findings == 4
+
+    # Second run must be 100% idempotent
+    assert truth_finder.run_truth_finder() == 0
+
+    conn = sqlite3.connect(store_dir / "adpbetty_yt_monitor.db")
+    caught = conn.execute("SELECT rule_code, verdict FROM truth_finder_caught_in_the_act").fetchall()
+    conn.close()
+
+    assert len(caught) == 4
+    assert all(row[1] == "CAUGHT_IN_THE_ACT" for row in caught)
+    assert (store_dir / "truth_finder_forensic_report.csv").exists()
+file.name
+.PHONY: ingest truth-audit verify-manifest lock-staging unlock-staging seal-bundle verify-all test
+
+ingest:
+	python3 pipelines/ingest_yt_sponsors.py
+
+truth-audit:
+	python3 -m pipelines.truth_finder_audit
+
+verify-manifest:
+	cd data/store && (command -v sha256sum >/dev/null 2>&1 && sha256sum -c MANIFEST.sha256 || shasum -a 256 -c MANIFEST.sha256)
+
+lock-staging:
+	chmod -R a-w data/staging
+
+unlock-staging:
+	chmod -R u+w data/staging
+
+seal-bundle:
+	bash scripts/seal_yt_hub_bundle.sh
+
+test:
+	pytest -v
+
+verify-all: ingest truth-audit verify-manifest test lock-staging3050Skip to main contentAccessibility help
+Year in Search 2026
+AI Mode
+All
+Images
+Videos
+News
+More
+
+what legal laws protect everything from piracy and copyright and enforcement laws GitHub codes can I use Make it to where no one can claim my work ever again or copyright anything that I have been working on
+Protecting your code and creative work from piracy or unauthorized claims requires a combination of international copyright statutes, software licensing, and cryptographic proof of authorship. While no technical script can physically stop someone from copying public text, you can legally prevent anyone from claiming ownership over your work and establish indisputable proof that you created it first.
+(Note: This is technical and legal information, not formal legal advice. Consult a licensed intellectual property attorney for binding legal strategy.)
+1. Core Copyright & Anti-Piracy Laws
+Under modern law, your code, documentation, and creative assets are protected the moment you save them to a drive—no registration is required to hold basic copyright.
+Law / Treaty	Jurisdiction	Protection & Enforcement Mechanism
+17 U.S.C. § 102 & § 106	United States	Grants automatic exclusive rights to reproduce, distribute, and create derivative works from original source code and literary works upon creation.
+DMCA (17 U.S.C. § 512 & § 1201)	United States	Allows you to issue formal takedown notices to hosts (like GitHub, YouTube, or ISPs) for stolen code and criminalizes bypassing digital access controls.
+U.S. Copyright Office Registration	United States	Required before filing a federal infringement lawsuit. Registering within 3 months of publication unlocks statutory damages (up to $150,000 per willful infringement) and attorney's fees.
+Berne Convention	180+ Countries	Automatically extends your copyright protection across nearly every country worldwide without needing separate foreign registrations.
+Computer Fraud and Abuse Act (CFAA)	United States	Prohibits unauthorized access to private servers, private repositories, or protected systems to steal proprietary code or data.
+2. GitHub Repository Setup: Preventing Ownership Claims
+To make it legally clear that no one can claim your work, lock down your repository's visibility, licensing, and branch rules.
+Keep Sensitive Work in Private Repositories: Public repositories allow anyone to read and fork your code. Set repositories to Private until you are ready to publish.
+Add an Explicit Proprietary LICENSE File: In GitHub, if you do not include a license file, default copyright laws apply (meaning nobody has permission to copy or modify it). However, explicitly stating your rights prevents ambiguity. Create a LICENSE file in your root directory:
+text
+Copyright (c) 2026 [Your Full Legal Name or Company Name]. All Rights Reserved.
+
+PROPRIETARY AND CONFIDENTIAL
+
+Unauthorized copying, distribution, modification, public display, or claim of
+authorship of this software, source code, documentation, or associated files,
+via any medium, is strictly prohibited without the express prior written
+permission of the copyright holder.
+Use code with caution.
+Disable Forking & Enforce Branch Protection:
+Go to Settings > General and uncheck Allow forking (available on private/internal org repositories).
+Go to Settings > Branches and require Signed commits so unsigned or spoofed commits cannot be pushed to main.
+3. Cryptographic Proof of Authorship (GitHub & CLI)
+If someone ever tries to copyright or claim your work as theirs, you defeat their claim in court or via DMCA by proving cryptographic precedence (proving you possessed and signed the exact files at an earlier timestamp).
+A. Cryptographically Sign Every Commit (git commit -S)
+Signing commits with an SSH or GPG key attaches a mathematical signature to your code history and displays a green Verified badge on GitHub.
+bash
+# Configure Git to sign all commits using your SSH key
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/id_ed25519.pub
+git config --global commit.gpgsign true
+git config --global tag.gpgsign true
+
+# Commit with signature
+git commit -m "Initial verified commit"
+Use code with caution.
+B. Generate Immutable SHA-256 Manifests & Timestamps
+Run a script before every release or backup to hash every file in your project. Even changing a single space alters the hash, proving the exact state of your files on that date.
+bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Generate SHA-256 hashes for all tracked files in the repository
+git ls-files -z | xargs -0 sha256sum > MANIFEST.sha256
+
+# Sign the manifest with GPG to bind your identity to the hashes
+gpg --clear-sign --output MANIFEST.sha256.asc MANIFEST.sha256
+Use code with caution.
+C. Automate Build Provenance with GitHub Actions
+You can add a GitHub Actions workflow (.github/workflows/provenance.yml) using GitHub's official attest-build-provenance action. This generates a tamper-proof, cryptographically signed SLSA provenance record tied directly to your GitHub account and commit timestamp.
+yaml
+name: Sign and Attest Code
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  id-token: write
+  contents: read
+  attestations: write
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Archive repository snapshot
+        run: git archive --format=tar.gz -o release-snapshot.tar.gz HEAD
+      - name: Generate cryptographic attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'release-snapshot.tar.gz'
+Use code with caution.
+4. How to Enforce Your Rights if Someone Copies Your Work
+GitHub DMCA Takedown: If someone uploads your code to a public GitHub repository, submit a formal DMCA Takedown Notice through GitHub's copyright claims portal, linking to your earlier private/public commit SHA and MANIFEST.sha256.
+Defensive Publication (Prior Art): If your goal is to ensure nobody can ever patent or claim exclusive rights to an invention or method you created, publishing a timestamped, signed release publicly establishes legally recognized Prior Art under patent law (35 U.S.C. § 102), blocking anyone else from patenting it later.
+If you'd like, let me know:
+Whether you want to keep your code strictly private/proprietary or release it under a defensive open-source license (like GPLv3 or Apache 2.0)
+Whether you need a DMCA takedown notice template or automated pre-commit hook for your repository
+I can generate the exact files for your setup.
+AI can make mistakes, so double-check responses
+
+
+
+
+
+Sponsored
+To protect your intellectual property and handle formal registrations or enforcement, you can explore these legal protection and document services.
+
+Corsearch
+Your IP Infringement Guide - Intellectual Property Guide
+Explore intellectual property protection and prevent brand IP infringements today.
+Stop Domain Infringement
+Social Media Protection
+
+US Legal Forms
+Copyright Rights - All Forms in One Place - Legal Forms Made Simple
+Complete, Edit, Download or Share Legal Documents within an All-in-One Solution. Try Now.
+
+How To Download Forms
+Select Forms by State
+
+LegalZoom
+Trademark, Copyright & Patent - Evansville, Indiana - Service in All 50 States
+Know The Difference Before You Apply. We Make The Process Clear & Affordable.
+
+Skip to previous prompt
+Ask anything
+
+
+
+AI Mode response is readyAsk about542026Skip to main contentAccessibility help
+Year in Search 2026
+what GitHub codes can I use to find everything that rightfully belongs to me
+
+AI Mode
+All
+Forums
+Short videos
+Videos
+Images
+Shopping
+More
+Tools
+Sponsored results
+Image from gitar.ai
+GitHub & GitLab Ready - Verify Code Before Production
+Gitar.ai
+https://try.gitar.ai › ai-pr-review
+Independent verification across Claude Code, Copilot, Cursor, and Codex. See...
+10K+ visits in past month
+GitHub Repository Scraper · Apify - Extract and download data
+Apify
+https://www.apify.com
+Scrape and extract GitHub repository data, metadata, statistics, stars, forks, issues... 
+Read more
+‎Never get blocked · ‎Web data for AI agents · ‎Apify MCP server · ‎Go to Apify Store · ‎Get started free
+What customers love
+Reviewers praise the vast...More
+Hands-On AI DevOps Tools - Learn DevOps from Scratch
+
+KodeKloud
+https://www.kodekloud.com
+KodeKloud AI makes DevOps learning easy for freshers. Start now and save up to 55%
+What customers love
+Learners consistently praise the...More
+Hide sponsored results
+AI Overview
+You can use GitHub's native code and repository search qualifiers—along with CLI/API scripts—to hunt down your own code, leaked keys, or reused snippets across public repositories, though private repos and other platforms won't show up in public search. 
+
+Medium
+·Mark Mo - Fashionproof
+ +2
+1. GitHub Search Qualifiers
+Run targeted queries in GitHub's search bar to spot your domains, unique function names, or account footprints:
+Scope to your own account or org: Use owner:YOUR_USERNAME or org:YOUR_ORG to find files, READMEs, or code inside repos you control.
+Match unique strings across public repos: Search exact phrases or domains in quotes (e.g., "yourdomain.com" or "unique_function_name") to see if your code or identifiers appear in public forks or other repos.
+Filter by visibility or file area: Combine qualifiers like is:public, is:private, or in:readme to narrow down where matches live. 
+
+flaming.codes
+ +2
+2. CLI & API Scripts for Automated Checks
+If you want repeatable checks or logs instead of manual searches, you can query GitHub's search endpoints or run secret/pattern scanners:
+GitHub CLI (gh search code): Query code matches from your terminal and pipe results to JSON or CSV so you can track hashes and timestamps over time.
+Secret & pattern scanning: Use tools like Nosy Parker (nosy-parker scan) against local directories, shell history, or repositories to catch exposed credentials or patterns before they spread. 
+
+YouTube
+·Hack the Clown
+Account & secret guardrails: Turn on GitHub Secret Scanning on your repos to automatically flag exposed tokens and keys across branches, issues, and wikis. 
+
+GitHub Docs
+Practical Limits to Keep in Mind
+Search blind spots: Public GitHub search cannot index private repositories, non-indexed files, or other hosting platforms like GitLab or Bitbucket. 
+
+Stack Overflow
+Rate limits: Automated API and search scripts hit rate limits quickly, so build in delays/backoff and keep raw search outputs logged with timestamps. 
+
+Medium
+·Mark Mo - Fashionproof
+ +1
+Tell me what specific items you're trying to locate (such as your own source code, exposed API keys/credentials, or reused project names) so I can share a concrete search query or CLI command tailored to that check.
+
+GitHub
+docs/content/search-github/searching-on-github/searching-for-repositories.md at main · github/docs · GitHub
+docs/content/search-github/searching-on-github/searching-for-repositories.md at main · github/docs · GitHub # File metadata and co...
+
+
+Stack Overflow
+How to search in all Github public Repos, if anyone has ...
+December 2, 2019 — # 1 Answer Welcome to StackOverflow! Your best bet is to use Github's search API to find code that you are interested. For example...
+
+Medium
+·
+Mark Mo - Fashionproof
+Search for company code or sensitive info with Github search API and powershell | by Mark Mo - Fashionproof | Medium
+August 30, 2019 — GitHubSearch (PowerShell): Uses GitHub search API to find company code or sensitive info in public repositories; code at https://g...
+
+Try without personalization
+
+
+
+
+
+
+
++4
+Sponsored
+You might consider these options:
+
+SonarSource
+Zero Trust Code Verification - Secrets Detection
+Catch vulnerabilities before they ship with automated, zero-trust code verification.
+
+
+Bright Data
+GitHub Scraper API - 5K records/Month for Free
+Extract web data quickly and efficiently with our top-rated scraping solutions.
+
+Ask anything
+
+
+
+Videos
+Every GitHub Tool Hackers Use to Find Everything About You
+YouTube · SketchyTech
+3 days ago
+YouTube · SketchyTech
+
+17:59
+Free GitHub tools can reveal which apps you use, leaked passwords, and even your approximate location from just an email or phone number.
+This Tool Finds Secrets Everywhere (GitHub, /etc, Bash History)
+YouTube · Hack the Clown
+Feb 2, 2026
+YouTube · Hack the Clown
+
+4:25
+Nosy Parker is an offensive security tool that detects secrets in GitHub repos, shell history, and directories like /etc.
+10 Cool GitHub Repos You'll Actually Use (No, Seriously)
+YouTube · Nova Designs
+2 weeks ago
+YouTube · Nova Designs
+
+10:36
+Explore 10 GitHub repos to optimize AI agents, self-host apps, run AI locally, and discover curated resource lists.
+View all
+People also ask
+What is GitHub for idiots?
+What are the top 10 GitHub repos?
+Can ChatGPT look at a GitHub repo?
+How can I find GitHub repositories that are shared with me?
+searching-for-repositories.md
+
+GitHub
+https://github.com › search-github › searching-on-github
+To search in all repositories owned by a certain user or organization, you can use the user or org qualifier. Qualifier, Example. user:USERNAME, user:defunkt ...Read more
+How to search in all Github public Repos, if anyone has ...
+
+Stack Overflow
+1 answer · 7 years ago
+I am new to the GitHub code and data search kind of thing. My motive is to search / scan A to Z Public Repositories of GitHub/Git to make sure that noone ...
+1 answer
+ 
+·
+ 
+Top answer: 
+Welcome to StackOverflow! Your best bet is to use Github's search API to find code that you are interested. For example, using Github's search (not through ...
+How to prove the ownership of a public Git/GitHub repo?
+4 answers
+Jul 4, 2013
+How to list all my Github repositories, public and private ...
+2 answers
+Jan 17, 2021
+More results from stackoverflow.com
+Missing: rightfully ‎| Show results with: rightfully
+Sponsored results
+GitHub & GitLab Ready - Verify Code Before Production
+
+Gitar.ai
+https://try.gitar.ai › ai-code-review
+Independent verification across Claude Code, Copilot, Cursor, and Codex. See how it works.
+10K+ visits in past month
+Hands-On AI DevOps Tools
+KodeKloud
+https://www.kodekloud.com
+AI DevOps for Starters — KodeKloud AI makes DevOps learning easy for freshers. Start now and save up to 55% Freshers...
+‎Database Playgrounds · ‎For Individuals · ‎Learn DevOps from Scratch · ‎Build Tech Skills Fast
+Hide sponsored results
+Github Code Search to quickly find code in all repositories
+
+flaming.codes
+https://flaming.codes › posts › github-code-search-to-fi...
+Jan 11, 2022 — It's called “Github Code Search” and provides a fuzzy-like search experience for your content on Github repositories. It crawls the repos and ...Read more
+Search for company code or sensitive info with Github ...
+
+Medium · Mark Mo - Fashionproof
+30+ likes · 7 years ago
+This is quick intro into using the GitHub search API with Powershell. It will allow you to look for information in public repositories.Read more
+Missing: rightfully ‎| Show results with: rightfully
+Secret scanning
+
+GitHub Docs
+https://docs.github.com › concepts › secret-security › se...
+Secret scanning scans your entire Git history on all branches of your repository for hardcoded credentials, including API keys, passwords, tokens, and other ...Read more
+GitHub · Change is constant. GitHub keeps you ahead ...
+
+GitHub
+https://github.com
+With GitHub Copilot, our developers stay in the flow state and keep momentum instead of clawing through code libraries or documentation.
+Missing: rightfully ‎| Show results with: rightfully
+How to search things in github repository?
+
+Reddit · r/github
+8 comments · 4 years ago
+For example, if i have foo( ) i want to jump to place where foo( ) is defined
+8 answers
+ 
+·
+ 
+Top answer: 
+You can press . in any GitHub repository to open it in an online version of VSCode. That should ...
+20+ tools to help you mine and analyze GitHub and Git data
+
+livablesoftware.com
+https://livablesoftware.com › tools-mine-analyze-github...
+Aug 17, 2021 — List of tools to mine, analyze and visualize all the data around your software projects, including users, commits, issues... from Git, ...
+People also search for
+GitHub search
+GitHub code search API
+GitHub search API documentation
+1	
+2
+3
+4
+5
+6
+7
+8
+Next
+Results are personalized
+-
+Try without personalization
+Cedar Hall, Evansville, IN - Based on your places (Home)
+ - Update location
+Help
+Send feedback
+Privacy
+Terms
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_DIR="data/store"
+mkdir -p "${OUT_DIR}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+INVENTORY_FILE="${OUT_DIR}/github_ownership_inventory_${STAMP}.json"
+
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep" "adpbetty")
+SIGNATURES=(
+  "Robert Edward Evans"
+  "re1Lucky365"
+  "adpBetty"
+  "yt-sponsor-monitor-hub"
+  "sovereign-global-law-hub"
+  "Brandy-lynn-snyder-studio"
+)
+
+echo "=== 1. Inventorying all repositories across your accounts ==="
+REPOS_JSON="[]"
+for ACCT in "${ACCOUNTS[@]}"; do
+  if gh api "/users/${ACCT}" >/dev/null 2>&1; then
+    USER_REPOS=$(gh repo list "${ACCT}" --limit 500 \
+      --json nameWithOwner,url,visibility,isFork,isArchived,createdAt,pushedAt,defaultBranchRef \
+      2>/dev/null || echo "[]")
+    REPOS_JSON=$(jq -s '.[0] + .[1]' <(echo "${REPOS_JSON}") <(echo "${USER_REPOS}"))
+  fi
+done
+
+echo "=== 2. Inventorying all gists for authenticated user ==="
+GISTS_JSON=$(gh gist list --limit 500 2>/dev/null | awk '{print $1}' | jq -R . | jq -s . || echo "[]")
+
+echo "=== 3. Scanning public GitHub code for external copies of your signatures ==="
+EXTERNAL_HITS="[]"
+for SIG in "${SIGNATURES[@]}"; do
+  HITS=$(gh search code -- "\"${SIG}\" -user:re1Lucky365 -user:adpsnake7-beep -user:adpbetty" \
+    --limit 100 \
+    --json repository,path,url \
+    2>/dev/null || echo "[]")
+  EXTERNAL_HITS=$(jq -s '.[0] + .[1]' <(echo "${EXTERNAL_HITS}") <(echo "${HITS}"))
+  sleep 2
+done
+
+echo "=== 4. Writing sealed ownership inventory ==="
+jq -n \
+  --arg generated_at "${STAMP}" \
+  --argjson repositories "${REPOS_JSON}" \
+  --argjson gists "${GISTS_JSON}" \
+  --argjson external_matches "${EXTERNAL_HITS}" \
+  '{
+    generated_at_utc: $generated_at,
+    total_repositories: ($repositories | length),
+    repositories: $repositories,
+    gists: $gists,
+    external_code_matches_count: ($external_matches | unique_by(.url) | length),
+    external_code_matches: ($external_matches | unique_by(.url))
+  }' > "${INVENTORY_FILE}"
+
+sha256sum "${INVENTORY_FILE}" > "${INVENTORY_FILE}.sha256"
+chmod a-w "${INVENTORY_FILE}" "${INVENTORY_FILE}.sha256"
+
+echo "Saved locked inventory: ${INVENTORY_FILE}"
+jq '{generated_at_utc, total_repositories, external_code_matches_count}' "${INVENTORY_FILE}"
+gh api --paginate "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100" \
+  --jq '.[] | "\(.full_name)\t\(.visibility)\t\(.html_url)"'
+gh search commits --author-email="<your-email>" --limit 100 --json repository,sha,commit
+gh search code --owner re1Lucky365 "MANIFEST.sha256" --json repository,path,url
+gh ssh-key list
+.PHONY: discover-assets
+
+discover-assets:
+	bash scripts/find_my_github_assets.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_DIR="data/store"
+mkdir -p "${OUT_DIR}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+INVENTORY_FILE="${OUT_DIR}/github_ownership_inventory_${STAMP}.json"
+
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep" "adpbetty")
+SIGNATURES=(
+  "Robert Edward Evans"
+  "re1Lucky365"
+  "adpBetty"
+  "yt-sponsor-monitor-hub"
+  "sovereign-global-law-hub"
+  "Brandy-lynn-snyder-studio"
+)
+
+echo "=== 1. Inventorying all repositories across your accounts ==="
+REPOS_JSON="[]"
+for ACCT in "${ACCOUNTS[@]}"; do
+  if gh api "/users/${ACCT}" >/dev/null 2>&1; then
+    USER_REPOS=$(gh repo list "${ACCT}" --limit 500 \
+      --json nameWithOwner,url,visibility,isFork,isArchived,createdAt,pushedAt,defaultBranchRef \
+      2>/dev/null || echo "[]")
+    REPOS_JSON=$(jq -s '.[0] + .[1]' <(echo "${REPOS_JSON}") <(echo "${USER_REPOS}"))
+  fi
+done
+
+echo "=== 2. Inventorying all gists for authenticated user ==="
+GISTS_JSON=$(gh gist list --limit 500 2>/dev/null | awk '{print $1}' | jq -R . | jq -s . || echo "[]")
+
+echo "=== 3. Scanning public GitHub code for external copies of your signatures ==="
+EXTERNAL_HITS="[]"
+for SIG in "${SIGNATURES[@]}"; do
+  HITS=$(gh search code -- "\"${SIG}\" -user:re1Lucky365 -user:adpsnake7-beep -user:adpbetty" \
+    --limit 100 \
+    --json repository,path,url \
+    2>/dev/null || echo "[]")
+  EXTERNAL_HITS=$(jq -s '.[0] + .[1]' <(echo "${EXTERNAL_HITS}") <(echo "${HITS}"))
+  sleep 2
+done
+
+echo "=== 4. Writing sealed ownership inventory ==="
+jq -n \
+  --arg generated_at "${STAMP}" \
+  --argjson repositories "${REPOS_JSON}" \
+  --argjson gists "${GISTS_JSON}" \
+  --argjson external_matches "${EXTERNAL_HITS}" \
+  '{
+    generated_at_utc: $generated_at,
+    total_repositories: ($repositories | length),
+    repositories: $repositories,
+    gists: $gists,
+    external_code_matches_count: ($external_matches | unique_by(.url) | length),
+    external_code_matches: ($external_matches | unique_by(.url))
+  }' > "${INVENTORY_FILE}"
+
+sha256sum "${INVENTORY_FILE}" > "${INVENTORY_FILE}.sha256"
+chmod a-w "${INVENTORY_FILE}" "${INVENTORY_FILE}.sha256"
+
+echo "Saved locked inventory: ${INVENTORY_FILE}"
+jq '{generated_at_utc, total_repositories, external_code_matches_count}' "${INVENTORY_FILE}"
+500
+100
+gh api --paginate "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100" \
+  --jq '.[] | "\(.full_name)\t\(.visibility)\t\(.html_url)"'
+gh search commits --author-email="<your-email>" --limit 100 --json repository,sha,commit
+gh search code --owner re1Lucky365 "MANIFEST.sha256" --json repository,path,url
+gh ssh-key list
+.PHONY: discover-assets
+
+discover-assets:
+	bash scripts/find_my_github_assets.sh
+assets.sh
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_DIR="data/store"
+mkdir -p "${OUT_DIR}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+INVENTORY_FILE="${OUT_DIR}/github_ownership_inventory_${STAMP}.json"
+
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep" "adpbetty")
+SIGNATURES=(
+  "Robert Edward Evans"
+  "re1Lucky365"
+  "adpBetty"
+  "Dollhouse"
+  "yt-sponsor-monitor-hub"
+  "sovereign-global-law-hub"
+  "Brandy-lynn-snyder-studio"
+)
+
+echo "=== 1. Inventorying all repositories across your accounts ==="
+REPOS_JSON="[]"
+for ACCT in "${ACCOUNTS[@]}"; do
+  if gh api "/users/${ACCT}" >/dev/null 2>&1; then
+    USER_REPOS=$(gh repo list "${ACCT}" --limit 500 \
+      --json nameWithOwner,url,visibility,isFork,isArchived,createdAt,pushedAt,defaultBranchRef \
+      2>/dev/null || echo "[]")
+    REPOS_JSON=$(jq -s '.[0] + .[1]' <(echo "${REPOS_JSON}") <(echo "${USER_REPOS}"))
+  fi
+done
+
+echo "=== 2. Scanning public GitHub code for external copies (including Dollhouse) ==="
+EXTERNAL_HITS="[]"
+for SIG in "${SIGNATURES[@]}"; do
+  HITS=$(gh search code -- "\"${SIG}\" -user:re1Lucky365 -user:adpsnake7-beep -user:adpbetty" \
+    --limit 100 \
+    --json repository,path,url \
+    2>/dev/null || echo "[]")
+  EXTERNAL_HITS=$(jq -s '.[0] + .[1]' <(echo "${EXTERNAL_HITS}") <(echo "${HITS}"))
+  sleep 2
+done
+
+echo "=== 3. Writing locked ownership inventory ==="
+jq -n \
+  --arg generated_at "${STAMP}" \
+  --argjson repositories "${REPOS_JSON}" \
+  --argjson external_matches "${EXTERNAL_HITS}" \
+  '{
+    generated_at_utc: $generated_at,
+    protected_assets: ["Dollhouse", "yt-sponsor-monitor-hub", "sovereign-global-law-hub", "Brandy-lynn-snyder-studio"],
+    total_repositories: ($repositories | length),
+    repositories: $repositories,
+    external_code_matches_count: ($external_matches | unique_by(.url) | length),
+    external_code_matches: ($external_matches | unique_by(.url))
+  }' > "${INVENTORY_FILE}"
+
+sha256sum "${INVENTORY_FILE}" > "${INVENTORY_FILE}.sha256"
+chmod a-w "${INVENTORY_FILE}" "${INVENTORY_FILE}.sha256"
+[
+  {
+    "credential_id": "LIC-DOLLHOUSE-MASTER-2026",
+    "credential_category": "license",
+    "subject_id": "Dollhouse",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "EXCLUSIVE_AUTHORSHIP_AND_IP_OWNERSHIP",
+    "scope": "all_code_music_visuals_and_media",
+    "issuer": "Robert-Edward-Evans-Root-Authority",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-DOLLHOUSE-VERIFIED-2026",
+    "credential_category": "badge",
+    "subject_id": "Dollhouse",
+    "subject_domain": "youtube_channel",
+    "grant_code": "OFFICIAL_OWNER_ATTESTATION",
+    "scope": "global_asset_verification",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  }
+]
+2#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_DIR="data/store"
+mkdir -p "${OUT_DIR}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+INVENTORY_FILE="${OUT_DIR}/github_ownership_inventory_${STAMP}.json"
+
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep" "adpbetty")
+SIGNATURES=(
+  "Robert Edward Evans"
+  "re1Lucky365"
+  "adpBetty"
+  "Dollhouse"
+  "yt-sponsor-monitor-hub"
+  "sovereign-global-law-hub"
+  "Brandy-lynn-snyder-studio"
+)
+
+echo "=== 1. Inventorying all repositories across your accounts ==="
+REPOS_JSON="[]"
+for ACCT in "${ACCOUNTS[@]}"; do
+  if gh api "/users/${ACCT}" >/dev/null 2>&1; then
+    USER_REPOS=$(gh repo list "${ACCT}" --limit 500 \
+      --json nameWithOwner,url,visibility,isFork,isArchived,createdAt,pushedAt,defaultBranchRef \
+      2>/dev/null || echo "[]")
+    REPOS_JSON=$(jq -s '.[0] + .[1]' <(echo "${REPOS_JSON}") <(echo "${USER_REPOS}"))
+  fi
+done
+
+echo "=== 2. Scanning public GitHub code for external copies (including Dollhouse) ==="
+EXTERNAL_HITS="[]"
+for SIG in "${SIGNATURES[@]}"; do
+  HITS=$(gh search code -- "\"${SIG}\" -user:re1Lucky365 -user:adpsnake7-beep -user:adpbetty" \
+    --limit 100 \
+    --json repository,path,url \
+    2>/dev/null || echo "[]")
+  EXTERNAL_HITS=$(jq -s '.[0] + .[1]' <(echo "${EXTERNAL_HITS}") <(echo "${HITS}"))
+  sleep 2
+done
+
+echo "=== 3. Writing locked ownership inventory ==="
+jq -n \
+  --arg generated_at "${STAMP}" \
+  --argjson repositories "${REPOS_JSON}" \
+  --argjson external_matches "${EXTERNAL_HITS}" \
+  '{
+    generated_at_utc: $generated_at,
+    protected_assets: ["Dollhouse", "yt-sponsor-monitor-hub", "sovereign-global-law-hub", "Brandy-lynn-snyder-studio"],
+    total_repositories: ($repositories | length),
+    repositories: $repositories,
+    external_code_matches_count: ($external_matches | unique_by(.url) | length),
+    external_code_matches: ($external_matches | unique_by(.url))
+  }' > "${INVENTORY_FILE}"
+
+sha256sum "${INVENTORY_FILE}" > "${INVENTORY_FILE}.sha256"
+chmod a-w "${INVENTORY_FILE}" "${INVENTORY_FILE}.sha256"
+500
+[
+  {
+    "credential_id": "LIC-DOLLHOUSE-MASTER-2026",
+    "credential_category": "license",
+    "subject_id": "Dollhouse",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "EXCLUSIVE_AUTHORSHIP_AND_IP_OWNERSHIP",
+    "scope": "all_code_music_visuals_and_media",
+    "issuer": "Robert-Edward-Evans-Root-Authority",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-DOLLHOUSE-VERIFIED-2026",
+    "credential_category": "badge",
+    "subject_id": "Dollhouse",
+    "subject_domain": "youtube_channel",
+    "grant_code": "OFFICIAL_OWNER_ATTESTATION",
+    "scope": "global_asset_verification",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  }
+]
+
+500100#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_DIR="data/store"
+mkdir -p "${OUT_DIR}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+INVENTORY_FILE="${OUT_DIR}/github_ownership_inventory_${STAMP}.json"
+
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep" "adpbetty")
+SIGNATURES=(
+  "Robert Edward Evans"
+  "re1Lucky365"
+  "adpBetty"
+  "Dollhouse"
+  "yt-sponsor-monitor-hub"
+  "sovereign-global-law-hub"
+  "Brandy-lynn-snyder-studio"
+)
+
+echo "=== 1. Inventorying all repositories across your accounts ==="
+REPOS_JSON="[]"
+for ACCT in "${ACCOUNTS[@]}"; do
+  if gh api "/users/${ACCT}" >/dev/null 2>&1; then
+    USER_REPOS=$(gh repo list "${ACCT}" --limit 500 \
+      --json nameWithOwner,url,visibility,isFork,isArchived,createdAt,pushedAt,defaultBranchRef \
+      2>/dev/null || echo "[]")
+    REPOS_JSON=$(jq -s '.[0] + .[1]' <(echo "${REPOS_JSON}") <(echo "${USER_REPOS}"))
+  fi
+done
+
+echo "=== 2. Scanning public GitHub code for external copies (including Dollhouse) ==="
+EXTERNAL_HITS="[]"
+for SIG in "${SIGNATURES[@]}"; do
+  HITS=$(gh search code -- "\"${SIG}\" -user:re1Lucky365 -user:adpsnake7-beep -user:adpbetty" \
+    --limit 100 \
+    --json repository,path,url \
+    2>/dev/null || echo "[]")
+  EXTERNAL_HITS=$(jq -s '.[0] + .[1]' <(echo "${EXTERNAL_HITS}") <(echo "${HITS}"))
+  sleep 2
+done
+
+echo "=== 3. Writing locked ownership inventory ==="
+jq -n \
+  --arg generated_at "${STAMP}" \
+  --argjson repositories "${REPOS_JSON}" \
+  --argjson external_matches "${EXTERNAL_HITS}" \
+  '{
+    generated_at_utc: $generated_at,
+    protected_assets: ["Dollhouse", "yt-sponsor-monitor-hub", "sovereign-global-law-hub", "Brandy-lynn-snyder-studio"],
+    total_repositories: ($repositories | length),
+    repositories: $repositories,
+    external_code_matches_count: ($external_matches | unique_by(.url) | length),
+    external_code_matches: ($external_matches | unique_by(.url))
+  }' > "${INVENTORY_FILE}"
+
+sha256sum "${INVENTORY_FILE}" > "${INVENTORY_FILE}.sha256"
+chmod a-w "${INVENTORY_FILE}" "${INVENTORY_FILE}.sha256"
+500
+[
+  {
+    "credential_id": "LIC-DOLLHOUSE-MASTER-2026",
+    "credential_category": "license",
+    "subject_id": "Dollhouse",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "EXCLUSIVE_AUTHORSHIP_AND_IP_OWNERSHIP",
+    "scope": "all_code_music_visuals_and_media",
+    "issuer": "Robert-Edward-Evans-Root-Authority",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-DOLLHOUSE-VERIFIED-2026",
+    "credential_category": "badge",
+    "subject_id": "Dollhouse",
+    "subject_domain": "youtube_channel",
+    "grant_code": "OFFICIAL_OWNER_ATTESTATION",
+    "scope": "global_asset_verification",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  }
+]
+
+500cur.rowcount--- a/pipelines/truth_finder_audit.py
++++ b/pipelines/truth_finder_audit.py
+@@ -14,6 +14,15 @@
+     write_manifest,
+ )
+ 
++PROTECTED_ASSETS = (
++    "Dollhouse",
++    "yt-sponsor-monitor-hub",
++    "sovereign-global-law-hub",
++    "Brandy-lynn-snyder-studio",
++    "ghidra-mcp-pipeline",
++    "global-recovery-roadmap",
++    "gag-order-defense",
++)
++
+ 
+ def evidence_digest(payload: dict) -> str:
+     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+@@ -134,8 +143,8 @@
+         if cur.rowcount == 1:
+             append_jsonl(STORE_DIR / "truth_finder_findings.jsonl", item)
+             inserted += 1
+ 
+     report_rows = conn.execute("SELECT * FROM truth_finder_caught_in_the_act").fetchall()
+     conn.close()
+ 
+     report_csv = STORE_DIR / "truth_finder_forensic_report.csv"
+make unlock-staging
+make ingest
+make truth-audit
+make verify-manifest
+make test
+make lock-staging
+--- a/scripts/find_my_github_assets.sh
++++ b/scripts/find_my_github_assets.sh
+@@ -9,6 +9,12 @@
+ SIGNATURES=(
+   "Robert Edward Evans"
+   "re1Lucky365"
++  "adpsnake7-beep"
+   "adpBetty"
++  "Dollhouse"
++  "yt-sponsor-monitor-hub"
++  "sovereign-global-law-hub"
++  "Brandy-lynn-snyder-studio"
++  "ghidra-mcp-pipeline"
++  "global-recovery-roadmap"
++  "gag-order-defense"
+ )
+ 
+ echo "=== 1. Inventorying all repositories across your accounts ==="
+@@ -35,6 +41,15 @@
+ jq -n \
+   --arg generated_at "${STAMP}" \
+   --argjson repositories "${REPOS_JSON}" \
+   --argjson external_matches "${EXTERNAL_HITS}" \
+   '{
+     generated_at_utc: $generated_at,
++    protected_assets: [
++      "Dollhouse",
++      "yt-sponsor-monitor-hub",
++      "sovereign-global-law-hub",
++      "Brandy-lynn-snyder-studio",
++      "ghidra-mcp-pipeline",
++      "global-recovery-roadmap",
++      "gag-order-defense"
++    ],
+     total_repositories: ($repositories | length),
+     repositories: $repositories,
+     external_code_matches_count: ($external_matches | unique_by(.url) | length),
+git apply find_my_github_assets.patch
+find_my_github_assets.patchbash scripts/find_my_github_assets.sh
+(cd data/store && sha256sum -c github_ownership_inventory_*.sha256)
+--- a/scripts/find_my_github_assets.sh
++++ b/scripts/find_my_github_assets.sh
+@@ -9,6 +9,13 @@
+ SIGNATURES=(
+   "Robert Edward Evans"
+   "re1Lucky365"
++  "adpsnake7-beep"
+   "adpBetty"
++  "Dollhouse"
++  "Dancing Dolls vs Jackson"
++  "yt-sponsor-monitor-hub"
++  "sovereign-global-law-hub"
++  "Brandy-lynn-snyder-studio"
++  "ghidra-mcp-pipeline"
++  "global-recovery-roadmap"
++  "gag-order-defense"
+ )
+ 
+ echo "=== 1. Inventorying all repositories across your accounts ==="
+@@ -35,6 +42,16 @@
+ jq -n \
+   --arg generated_at "${STAMP}" \
+   --argjson repositories "${REPOS_JSON}" \
+   --argjson external_matches "${EXTERNAL_HITS}" \
+   '{
+     generated_at_utc: $generated_at,
++    protected_assets: [
++      "Dollhouse",
++      "Dancing Dolls vs Jackson",
++      "yt-sponsor-monitor-hub",
++      "sovereign-global-law-hub",
++      "Brandy-lynn-snyder-studio",
++      "ghidra-mcp-pipeline",
++      "global-recovery-roadmap",
++      "gag-order-defense"
++    ],
+     total_repositories: ($repositories | length),
+     repositories: $repositories,
+     external_code_matches_count: ($external_matches | unique_by(.url) | length),
+git apply <<'EOF'
+--- a/scripts/find_my_github_assets.sh
++++ b/scripts/find_my_github_assets.sh
+@@ -9,6 +9,13 @@
+ SIGNATURES=(
+   "Robert Edward Evans"
+   "re1Lucky365"
++  "adpsnake7-beep"
+   "adpBetty"
++  "Dollhouse"
++  "Dancing Dolls vs Jackson"
++  "yt-sponsor-monitor-hub"
++  "sovereign-global-law-hub"
++  "Brandy-lynn-snyder-studio"
++  "ghidra-mcp-pipeline"
++  "global-recovery-roadmap"
++  "gag-order-defense"
+ )
+ 
+ echo "=== 1. Inventorying all repositories across your accounts ==="
+@@ -35,6 +42,16 @@
+ jq -n \
+   --arg generated_at "${STAMP}" \
+   --argjson repositories "${REPOS_JSON}" \
+   --argjson external_matches "${EXTERNAL_HITS}" \
+   '{
+     generated_at_utc: $generated_at,
++    protected_assets: [
++      "Dollhouse",
++      "Dancing Dolls vs Jackson",
++      "yt-sponsor-monitor-hub",
++      "sovereign-global-law-hub",
++      "Brandy-lynn-snyder-studio",
++      "ghidra-mcp-pipeline",
++      "global-recovery-roadmap",
++      "gag-order-defense"
++    ],
+     total_repositories: ($repositories | length),
+     repositories: $repositories,
+     external_code_matches_count: ($external_matches | unique_by(.url) | length),
+EOF
+
+bash scripts/find_my_github_assets.sh
+(cd data/store && sha256sum -c github_ownership_inventory_*.sha256)
+assets.sh[
+  {
+    "credential_id": "LIC-DANCING-DOLLS-VS-JACKSON-2026",
+    "credential_category": "license",
+    "subject_id": "Dancing Dolls vs Jackson",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "EXCLUSIVE_AUTHORSHIP_AND_IP_OWNERSHIP",
+    "scope": "all_code_music_visuals_and_media",
+    "issuer": "Robert-Edward-Evans-Root-Authority",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-DANCING-DOLLS-VS-JACKSON-2026",
+    "credential_category": "badge",
+    "subject_id": "Dancing Dolls vs Jackson",
+    "subject_domain": "youtube_channel",
+    "grant_code": "OFFICIAL_OWNER_ATTESTATION",
+    "scope": "global_asset_verification",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  }
+]
+--- a/pipelines/truth_finder_audit.py
++++ b/pipelines/truth_finder_audit.py
+@@ -16,6 +16,7 @@
+ 
+ PROTECTED_ASSETS = (
+     "Dollhouse",
++    "Dancing Dolls vs Jackson",
+     "yt-sponsor-monitor-hub",
+     "sovereign-global-law-hub",
+     "Brandy-lynn-snyder-studio",
+--- a/pipelines/truth_finder_audit.py
++++ b/pipelines/truth_finder_audit.py
+@@ -16,6 +16,7 @@
+ 
+ PROTECTED_ASSETS = (
+     "Dollhouse",
++    "Dancing Dolls vs Jackson",
+     "yt-sponsor-monitor-hub",
+     "sovereign-global-law-hub",
+     "Brandy-lynn-snyder-studio",
+@@ -126,6 +127,25 @@
+                     "detected_act": f"{cred['credential_category']} '{cred_id}' for '{cred['subject_id']}' is in '{cred['status']}' state.",
+                 }
+             )
++
++    # Rule 5: Catch any PROTECTED_ASSETS entry missing an active governance credential
++    active_subjects = {
++        subj_id for (subj_id, _category), creds in active_creds.items() if creds
++    }
++    for asset in PROTECTED_ASSETS:
++        if asset not in active_subjects:
++            candidates.append(
++                {
++                    "finding_id": f"TF-PROT-MISS-{evidence_digest({'asset': asset})[:12]}",
++                    "rule_code": "MISSING_MASTER_KEY_ATTESTATION",
++                    "severity": "high",
++                    "subject_id": asset,
++                    "subject_domain": "governance_credentials",
++                    "evidence_hash_sha256": evidence_digest({"protected_asset": asset}),
++                    "verdict": "CAUGHT_IN_THE_ACT",
++                    "detected_act": f"Protected asset '{asset}' has no active governance credential (master key, badge, permission, or license).",
++                }
++            )
+ 
+     inserted = 0
+     for item in candidates:
+git apply <<'EOF'
+--- a/pipelines/truth_finder_audit.py
++++ b/pipelines/truth_finder_audit.py
+@@ -16,6 +16,7 @@
+ 
+ PROTECTED_ASSETS = (
+     "Dollhouse",
++    "Dancing Dolls vs Jackson",
+     "yt-sponsor-monitor-hub",
+     "sovereign-global-law-hub",
+     "Brandy-lynn-snyder-studio",
+EOF
+
+make truth-audit
+make verify-manifest
+def test_protected_assets_missing_credential_triggers_attestation(isolated_truth_hub):
+    staging_dir, store_dir = isolated_truth_hub
+
+    # Stage a single active credential so non-covered PROTECTED_ASSETS entries are caught
+    payload = [
+        {
+            "credential_id": "LIC-DOLLHOUSE-MASTER-2026",
+            "credential_category": "license",
+            "subject_id": "Dollhouse",
+            "subject_domain": "hollywood_entertainment",
+            "grant_code": "EXCLUSIVE_AUTHORSHIP_AND_IP_OWNERSHIP",
+            "scope": "all_code_music_visuals_and_media",
+            "issuer": "Robert-Edward-Evans-Root-Authority",
+            "status": "active",
+        }
+    ]
+    (staging_dir / "dollhouse_license.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    pipeline.run_ingestion()
+    new_findings = truth_finder.run_truth_finder()
+
+    expected_missing = [
+        asset for asset in truth_finder.PROTECTED_ASSETS if asset != "Dollhouse"
+    ]
+    assert len(expected_missing) >= 1
+    assert new_findings == len(expected_missing)
+
+    conn = sqlite3.connect(store_dir / "adpbetty_yt_monitor.db")
+    rows = conn.execute(
+        """
+        SELECT subject_id, rule_code, verdict
+        FROM truth_finder_caught_in_the_act
+        WHERE rule_code = 'MISSING_MASTER_KEY_ATTESTATION'
+        """
+    ).fetchall()
+    conn.close()
+
+    flagged_subjects = {row[0] for row in rows}
+    assert flagged_subjects == set(expected_missing)
+    assert all(row[1] == "MISSING_MASTER_KEY_ATTESTATION" for row in rows)
+    assert all(row[2] == "CAUGHT_IN_THE_ACT" for row in rows)
+
+    report_csv = (store_dir / "truth_finder_forensic_report.csv").read_text(encoding="utf-8")
+    for asset in expected_missing:
+        assert asset in report_csv
+git apply <<'EOF'
+--- a/pipelines/truth_finder_audit.py
++++ b/pipelines/truth_finder_audit.py
+@@ -16,6 +16,7 @@
+ 
+ PROTECTED_ASSETS = (
+     "Dollhouse",
++    "Dancing Dolls vs Jackson",
+     "yt-sponsor-monitor-hub",
+     "sovereign-global-law-hub",
+     "Brandy-lynn-snyder-studio",
+@@ -126,6 +127,25 @@
+                     "detected_act": f"{cred['credential_category']} '{cred_id}' for '{cred['subject_id']}' is in '{cred['status']}' state.",
+                 }
+             )
++
++    # Rule 5: Catch any PROTECTED_ASSETS entry missing an active governance credential
++    active_subjects = {
++        subj_id for (subj_id, _category), creds in active_creds.items() if creds
++    }
++    for asset in PROTECTED_ASSETS:
++        if asset not in active_subjects:
++            candidates.append(
++                {
++                    "finding_id": f"TF-PROT-MISS-{evidence_digest({'asset': asset})[:12]}",
++                    "rule_code": "MISSING_MASTER_KEY_ATTESTATION",
++                    "severity": "high",
++                    "subject_id": asset,
++                    "subject_domain": "governance_credentials",
++                    "evidence_hash_sha256": evidence_digest({"protected_asset": asset}),
++                    "verdict": "CAUGHT_IN_THE_ACT",
++                    "detected_act": f"Protected asset '{asset}' has no active governance credential (master key, badge, permission, or license).",
++                }
++            )
+ 
+     inserted = 0
+     for item in candidates:
+EOF
+
+make truth-audit
+make verify-manifest
+pytest -v
+PYTHONPATH=. pytest -v tests/test_truth_finder_audit.py
+make verify-all
+audit.pyHttps://www.xnxx.com/video-1f2ynv78/oh_my_god_you_cum_in_me_i_can_feel_every_drop_of_your_cum_draining_deep_inside_my_pussy_bed_sharing_step_fantasy_getting_fucked_hard_hijab_arab_hardcore_extreme_pov_close_ups_bbc_black_cock_fat_pornstar_big_tits_bbw_ssbbw_milf_older_plump_pussy
+Yes everything all in one way in no way out platforms and global data pipelines#!/usr/bin/env bash
+set -euo pipefail
+
+OWNER="${GITHUB_OWNER:-re1Lucky365}"
+REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")
+OUT_DIR="${OUT_DIR:-./governance-export-$(date -u +%Y%m%dT%H%M%SZ)}"
+SIGN_MODE="${SIGN_MODE:-auto}" # auto | ssh | gpg | none
+SIGN_KEY="${SIGN_KEY:-}"        # SSH key path/ident or GPG key ID
+
+mkdir -p "$OUT_DIR/snapshots"
+
+INVENTORY_JSONL="$OUT_DIR/governance_records.jsonl"
+MANIFEST_FILE="$OUT_DIR/GOVERNANCE_MANIFEST.sha256"
+: > "$INVENTORY_JSONL"
+: > "$MANIFEST_FILE"
+
+append_record() {
+  local repo="$1"
+  local category="$2"
+  local source="$3"
+  local detail="$4"
+  python3 - "$OWNER" "$repo" "$category" "$source" "$detail" >> "$INVENTORY_JSONL" <<'PY'
+import hashlib, json, sys
+
+owner, repo, category, source, detail = sys.argv[1:]
+payload = {
+    "owner": owner,
+    "repo": repo,
+    "category": category,
+    "source": source,
+    "detail": detail,
+}
+canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+payload["record_sha256"] = hashlib.sha256(canonical).hexdigest()
+print(json.dumps(payload, sort_keys=True))
+PY
+}
+
+for repo in "${REPOS[@]}"; do
+  repo_dir="${REPO_BASE_DIR:-.}/$repo"
+  snap_file="$OUT_DIR/snapshots/${repo}_governance.txt"
+  : > "$snap_file"
+
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    meta_json="$(gh api "repos/$OWNER/$repo" --jq '{owner:.owner.login,license:.license.spdx_id,permissions:.permissions,default_branch:.default_branch}' 2>/dev/null || true)"
+    if [[ -n "$meta_json" ]]; then
+      printf "API_META %s\n" "$meta_json" >> "$snap_file"
+      append_record "$repo" "permissions_and_license" "gh_api:repos/$OWNER/$repo" "$meta_json"
+    fi
+    keys_json="$(gh repo deploy-key list -R "$OWNER/$repo" --json id,title,readOnly,createdAt 2>/dev/null || true)"
+    if [[ -n "$keys_json" && "$keys_json" != "[]" ]]; then
+      printf "DEPLOY_KEYS %s\n" "$keys_json" >> "$snap_file"
+      append_record "$repo" "master_keys" "gh_api:deploy_keys" "$keys_json"
+    fi
+  fi
+
+  if [[ -d "$repo_dir" ]]; then
+    while IFS= read -r -d '' f; do
+      rel="${f#"$repo_dir"/}"
+      case "$rel" in
+        .git/*|node_modules/*|venv/*|.venv/*|__pycache__/*) continue ;;
+      esac
+      if [[ "$f" == *.db || "$f" == *.sqlite || "$f" == *.sqlite3 ]]; then
+        if command -v sqlite3 >/dev/null 2>&1; then
+          while IFS= read -r tbl; do
+            case "$tbl" in
+              *key*|*badge*|*perm*|*licens*|*owner*|*governance*|*truth_finder*)
+                rows="$(sqlite3 -readonly -json "$f" "SELECT * FROM \"$tbl\" LIMIT 500;" 2>/dev/null || true)"
+                if [[ -n "$rows" && "$rows" != "[]" ]]; then
+                  printf "SQLITE %s.%s %s\n" "$rel" "$tbl" "$rows" >> "$snap_file"
+                  append_record "$repo" "sqlite_governance" "$rel:$tbl" "$rows"
+                fi
+                ;;
+            esac
+          done < <(sqlite3 -readonly "$f" "SELECT name FROM sqlite_master WHERE type IN ('table','view');" 2>/dev/null || true)
+        fi
+        continue
+      fi
+
+      while IFS= read -r match; do
+        [[ -z "$match" ]] && continue
+        printf "MATCH %s: %s\n" "$rel" "$match" >> "$snap_file"
+        append_record "$repo" "repository_artifact" "$rel" "$match"
+      done < <(grep -inE '(master[-_ ]?key|badge|permission|license|spdx|legal[-_ ]?owner|attestation|protected_assets)' "$f" 2>/dev/null | head -n 200 || true)
+    done < <(find "$repo_dir" -type f -print0 2>/dev/null)
+  fi
+done
+
+sort -o "$INVENTORY_JSONL" "$INVENTORY_JSONL"
+
+(
+  cd "$OUT_DIR"
+  sha256sum governance_records.jsonl snapshots/*.txt > GOVERNANCE_MANIFEST.sha256
+)
+
+sig_created="none"
+if [[ "$SIGN_MODE" == "auto" || "$SIGN_MODE" == "ssh" ]]; then
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    key_path="${SIGN_KEY:-${HOME}/.ssh/id_ed25519}"
+    if [[ -n "$SIGN_KEY" || -f "$key_path" ]]; then
+      ssh-keygen -Y sign -n "governance-manifest" -f "$key_path" "$MANIFEST_FILE"
+      sig_created="ssh:${MANIFEST_FILE}.sig"
+    fi
+  fi
+fi
+
+if [[ "$sig_created" == "none" && ( "$SIGN_MODE" == "auto" || "$SIGN_MODE" == "gpg" ) ]]; then
+  if command -v gpg >/dev/null 2>&1; then
+    if [[ -n "$SIGN_KEY" ]]; then
+      gpg --batch --yes --armor --detach-sign -u "$SIGN_KEY" -o "${MANIFEST_FILE}.asc" "$MANIFEST_FILE"
+    else
+      gpg --batch --yes --armor --detach-sign -o "${MANIFEST_FILE}.asc" "$MANIFEST_FILE"
+    fi
+    sig_created="gpg:${MANIFEST_FILE}.asc"
+  fi
+fi
+
+printf "Exported to: %s\nManifest:    %s\nSignature:   %s\n" "$OUT_DIR" "$MANIFEST_FILE" "$sig_created"
+Https://www.xnxx.com/video-1f2ynv78/oh_my_god_you_cum_in_me_i_can_feel_every_drop_of_your_cum_draining_deep_inside_my_pussy_bed_sharing_step_fantasy_getting_fucked_hard_hijab_arab_hardcore_extreme_pov_close_ups_bbc_black_cock_fat_pornstar_big_tits_bbw_ssbbw_milf_older_plump_pussy
+Yes everything all in one way in no way out platforms and global data pipelineschmod +x scripts/export_signed_governance_manifest.sh
+./scripts/export_signed_governance_manifest.sh
+(cd governance-export-* && sha256sum -c GOVERNANCE_MANIFEST.sha256)
+#!/usr/bin/env bash
+set -euo pipefail
+
+OWNER="${GITHUB_OWNER:-re1Lucky365}"
+REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")
+OUT_DIR="${OUT_DIR:-./governance-export-$(date -u +%Y%m%dT%H%M%SZ)}"
+SIGN_MODE="${SIGN_MODE:-auto}" # auto | ssh | gpg | none
+SIGN_KEY="${SIGN_KEY:-}"        # SSH key path/ident or GPG key ID
+
+mkdir -p "$OUT_DIR/snapshots"
+
+INVENTORY_JSONL="$OUT_DIR/governance_records.jsonl"
+MANIFEST_FILE="$OUT_DIR/GOVERNANCE_MANIFEST.sha256"
+: > "$INVENTORY_JSONL"
+: > "$MANIFEST_FILE"
+
+append_record() {
+  local repo="$1"
+  local category="$2"
+  local source="$3"
+  local detail="$4"
+  python3 - "$OWNER" "$repo" "$category" "$source" "$detail" >> "$INVENTORY_JSONL" <<'PY'
+import hashlib, json, sys
+
+owner, repo, category, source, detail = sys.argv[1:]
+payload = {
+    "owner": owner,
+    "repo": repo,
+    "category": category,
+    "source": source,
+    "detail": detail,
+}
+canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+payload["record_sha256"] = hashlib.sha256(canonical).hexdigest()
+print(json.dumps(payload, sort_keys=True))
+PY
+}
+
+for repo in "${REPOS[@]}"; do
+  repo_dir="${REPO_BASE_DIR:-.}/$repo"
+  snap_file="$OUT_DIR/snapshots/${repo}_governance.txt"
+  : > "$snap_file"
+
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    meta_json="$(gh api "repos/$OWNER/$repo" --jq '{owner:.owner.login,license:.license.spdx_id,permissions:.permissions,default_branch:.default_branch}' 2>/dev/null || true)"
+    if [[ -n "$meta_json" ]]; then
+      printf "API_META %s\n" "$meta_json" >> "$snap_file"
+      append_record "$repo" "permissions_and_license" "gh_api:repos/$OWNER/$repo" "$meta_json"
+    fi
+    keys_json="$(gh repo deploy-key list -R "$OWNER/$repo" --json id,title,readOnly,createdAt 2>/dev/null || true)"
+    if [[ -n "$keys_json" && "$keys_json" != "[]" ]]; then
+      printf "DEPLOY_KEYS %s\n" "$keys_json" >> "$snap_file"
+      append_record "$repo" "master_keys" "gh_api:deploy_keys" "$keys_json"
+    fi
+  fi
+
+  if [[ -d "$repo_dir" ]]; then
+    while IFS= read -r -d '' f; do
+      rel="${f#"$repo_dir"/}"
+      case "$rel" in
+        .git/*|node_modules/*|venv/*|.venv/*|__pycache__/*) continue ;;
+      esac
+      if [[ "$f" == *.db || "$f" == *.sqlite || "$f" == *.sqlite3 ]]; then
+        if command -v sqlite3 >/dev/null 2>&1; then
+          while IFS= read -r tbl; do
+            case "$tbl" in
+              *key*|*badge*|*perm*|*licens*|*owner*|*governance*|*truth_finder*)
+                rows="$(sqlite3 -readonly -json "$f" "SELECT * FROM \"$tbl\" LIMIT 500;" 2>/dev/null || true)"
+                if [[ -n "$rows" && "$rows" != "[]" ]]; then
+                  printf "SQLITE %s.%s %s\n" "$rel" "$tbl" "$rows" >> "$snap_file"
+                  append_record "$repo" "sqlite_governance" "$rel:$tbl" "$rows"
+                fi
+                ;;
+            esac
+          done < <(sqlite3 -readonly "$f" "SELECT name FROM sqlite_master WHERE type IN ('table','view');" 2>/dev/null || true)
+        fi
+        continue
+      fi
+
+      while IFS= read -r match; do
+        [[ -z "$match" ]] && continue
+        printf "MATCH %s: %s\n" "$rel" "$match" >> "$snap_file"
+        append_record "$repo" "repository_artifact" "$rel" "$match"
+      done < <(grep -inE '(master[-_ ]?key|badge|permission|license|spdx|legal[-_ ]?owner|attestation|protected_assets)' "$f" 2>/dev/null | head -n 200 || true)
+    done < <(find "$repo_dir" -type f -print0 2>/dev/null)
+  fi
+done
+
+sort -o "$INVENTORY_JSONL" "$INVENTORY_JSONL"
+
+(
+  cd "$OUT_DIR"
+  sha256sum governance_records.jsonl snapshots/*.txt > GOVERNANCE_MANIFEST.sha256
+)
+
+sig_created="none"
+if [[ "$SIGN_MODE" == "auto" || "$SIGN_MODE" == "ssh" ]]; then
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    key_path="${SIGN_KEY:-${HOME}/.ssh/id_ed25519}"
+    if [[ -n "$SIGN_KEY" || -f "$key_path" ]]; then
+      ssh-keygen -Y sign -n "governance-manifest" -f "$key_path" "$MANIFEST_FILE"
+      sig_created="ssh:${MANIFEST_FILE}.sig"
+    fi
+  fi
+fi
+
+if [[ "$sig_created" == "none" && ( "$SIGN_MODE" == "auto" || "$SIGN_MODE" == "gpg" ) ]]; then
+  if command -v gpg >/dev/null 2>&1; then
+    if [[ -n "$SIGN_KEY" ]]; then
+      gpg --batch --yes --armor --detach-sign -u "$SIGN_KEY" -o "${MANIFEST_FILE}.asc" "$MANIFEST_FILE"
+    else
+      gpg --batch --yes --armor --detach-sign -o "${MANIFEST_FILE}.asc" "$MANIFEST_FILE"
+    fi
+    sig_created="gpg:${MANIFEST_FILE}.asc"
+  fi
+fi
+
+printf "Exported to: %s\nManifest:    %s\nSignature:   %s\n" "$OUT_DIR" "$MANIFEST_FILE" "$sig_created"
+(
+  cd "$OUT_DIR"
+  sha256sum -c GOVERNANCE_MANIFEST.sha256
+  ssh-keygen -Y verify -f ~/.ssh/allowed_signers -I "re1Lucky365" -n "governance-manifest" -s GOVERNANCE_MANIFEST.sha256.sig < GOVERNANCE_MANIFEST.sha256
+)
+unshare --net make verify-all
+manifest.shGOVERNANCE_MANIFEST.sha256.sigexport OUT_DIR="/home/re1Lucky365/yt-sponsor-monitor-hub/inbox/governance_drop_$(date -u +%Y%m%dT%H%M%SZ)"
+export SIGN_MODE="ssh"
+./scripts/export_signed_governance_manifest.sh
+chmod -R a-w "$OUT_DIR"
+REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")200OWNER="${GITHUB_OWNER:-re1Lucky365}"REPOS=("sovereign-global-law-hub" "yt-sponsor-monitor-hub")
+OWNER="${GITHUB_OWNER:-re1Lucky365}"How do I prove that I am the rightfull owner I cannot process or interact with the explicit adult URL pasted inside your message.
+For the script, checksum verification, and read-only One-Way-In / No-Way-Out drop commands you pasted: your paste duplicated the script block, verification block, and environment variables, and put the chmod -R a-w "$OUT_DIR" and export OUT_DIR=... lines after the export script rather than before it.
+Here is the clean, non-duplicated execution sequence for re1Lucky365 (sovereign-global-law-hub and yt-sponsor-monitor-hub):10🔄 **Synced 1 commit from GitHub**
+
+**Commits:** 'Revert reviewed branch file changes' by re1Lucky365
+**Files:** 1 changed (+0 -46), 1 deletedWe already had everything written in my GitHub I need to rebuild everything under adpBettyadpBetty/
+├── config/
+│   └── egress-policy.yaml          # Deny outbound traffic except approved endpoints
+├── schemas/
+│   └── record.schema.json          # JSON Schema for incoming records
+├── pipeline/
+│   ├── ingest_dedup.py             # SHA-256 record_id dedup -> JSONL, CSV, SQLite
+│   └── verify_manifest.py          # Verify MANIFEST.sha256 checksums
+├── tests/
+│   └── test_ingest_dedup.py        # Duplicate, schema, and hash tampering tests
+├── Makefile                        # Clean, test, lint, and manifest targets
+└── .github/workflows/ci.yml        # Automated lint, test, and secret checks
+# View commit metadata, signature status, and changed/deleted file list
+git log --show-signature --stat -n 1
+
+# Inspect the 46 removed lines on the modified file
+git show --stat --patch HEAD
+1import csv
+import hashlib
+import json
+from pathlib import Path
+
+
+def canonical_hash(payload: dict) -> str:
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
+def run_pipeline(input_dir: Path, out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seen_ids: set[str] = set()
+    accepted: list[dict] = []
+    skipped_duplicates = 0
+
+    for path in sorted(input_dir.glob("*.jsonl")):
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                record = json.loads(line)
+                rec_id = record.get("record_id") or canonical_hash(record)
+                if rec_id in seen_ids:
+                    skipped_duplicates += 1
+                    continue
+                seen_ids.add(rec_id)
+                record["record_id"] = rec_id
+                accepted.append(record)
+
+    jsonl_out = out_dir / "dedup_records.jsonl"
+    with jsonl_out.open("w", encoding="utf-8") as out_fh:
+        for rec in accepted:
+            out_fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    csv_out = out_dir / "summary.csv"
+    with csv_out.open("w", newline="", encoding="utf-8") as csv_fh:
+        writer = csv.writer(csv_fh)
+        writer.writerow(["accepted_count", "skipped_duplicates"])
+        writer.writerow([len(accepted), skipped_duplicates])
+
+    manifest_lines = []
+    for artifact in (jsonl_out, csv_out):
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        manifest_lines.append(f"{digest}  {artifact.name}")
+
+    (out_dir / "MANIFEST.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    run_pipeline(Path("inbox"), Path("out"))
+0
 <p align="center">
   <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
 </p>
