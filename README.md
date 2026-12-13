@@ -549,6 +549,1108 @@ def run_ingestion() -> None:
     for json_file in sorted(STAGING_DIR.glob("*.json")):
         records = json.loads(json_file.read_text(encoding="utf-8"))
         if isinstance(r
+#!/usr/bin/env python3
+"""Index files, archive members, Git repository status, and SHA-256 digests into JSONL + SQLite."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_archive(path: Path) -> list[dict]:
+    entries: list[dict] = []
+    lower = path.name.lower()
+    try:
+        if lower.endswith(".zip") and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw = zf.read(info.filename)
+                    entries.append({
+                        "member": info.filename,
+                        "size": info.file_size,
+                        "sha256": sha256_bytes(raw),
+                    })
+        elif lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")) and tarfile.is_tarfile(path):
+            with tarfile.open(path, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    raw = extracted.read() if extracted else b""
+                    entries.append({
+                        "member": member.name,
+                        "size": member.size,
+                        "sha256": sha256_bytes(raw),
+                    })
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        entries.append({"member": "<error>", "error": str(exc)})
+    return entries
+
+
+def git_repo_info(repo_dir: Path) -> dict | None:
+    if not (repo_dir / ".git").exists():
+        return None
+    info: dict = {"repo_path": str(repo_dir), "head": "", "branch": "", "dirty": False, "unreachable_objects": 0}
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if head.returncode == 0:
+            info["head"] = head.stdout.strip()
+
+        branch = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if branch.returncode == 0:
+            info["branch"] = branch.stdout.strip()
+
+        status = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if status.returncode == 0:
+            info["dirty"] = bool(status.stdout.strip())
+
+        fsck = subprocess.run(
+            ["git", "-C", str(repo_dir), "fsck", "--unreachable", "--dangling", "--no-reflogs"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        if fsck.returncode == 0:
+            info["unreachable_objects"] = sum(
+                1 for line in fsck.stdout.splitlines() if line.startswith(("unreachable ", "dangling "))
+            )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        info["git_error"] = str(exc)
+    return info
+
+
+def collect_records(root: Path, out_dir: Path) -> list[dict]:
+    records: list[dict] = []
+    out_resolved = out_dir.resolve()
+
+    for current_root, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current_root)
+        if current_path.resolve() == out_resolved or out_resolved in current_path.resolve().parents:
+            dirs[:] = []
+            continue
+
+        git_meta = git_repo_info(current_path)
+        if git_meta is not None:
+            git_payload = json.dumps(git_meta, sort_keys=True)
+            records.append({
+                "record_id": sha256_bytes(f"git:{current_path}:{git_meta.get('head','')}".encode()),
+                "kind": "git_repo",
+                "path": str(current_path),
+                "size": 0,
+                "sha256": sha256_bytes(git_payload.encode()),
+                "archive_count": 0,
+                "meta_json": git_payload,
+            })
+
+        for fname in sorted(files):
+            fpath = current_path / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            try:
+                st = fpath.lstat()
+                digest = sha256_file(fpath)
+            except OSError as exc:
+                records.append({
+                    "record_id": sha256_bytes(f"err:{fpath}:{exc}".encode()),
+                    "kind": "file_error",
+                    "path": str(fpath),
+                    "size": 0,
+                    "sha256": "",
+                    "archive_count": 0,
+                    "meta_json": json.dumps({"error": str(exc)}, sort_keys=True),
+                })
+                continue
+
+            archive_entries = inspect_archive(fpath)
+            kind = "archive" if archive_entries else "file"
+            meta = {
+                "mode": oct(st.st_mode & 0o7777),
+                "mtime_ns": st.st_mtime_ns,
+                "archive_entries": archive_entries,
+            }
+            records.append({
+                "record_id": sha256_bytes(f"{kind}:{fpath}:{digest}".encode()),
+                "kind": kind,
+                "path": str(fpath),
+                "size": st.st_size,
+                "sha256": digest,
+                "archive_count": len(archive_entries),
+                "meta_json": json.dumps(meta, sort_keys=True),
+            })
+
+        dirs.sort()
+
+    return records
+
+
+def write_master_outputs(records: list[dict], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / "master_records.jsonl"
+    db_path = out_dir / "master_tracker.db"
+    manifest_path = out_dir / "MASTER_MANIFEST.sha256"
+
+    seen: set[str] = set()
+    unique_records: list[dict] = []
+    for rec in records:
+        rid = rec["record_id"]
+        if rid not in seen:
+            seen.add(rid)
+            unique_records.append(rec)
+
+    with jsonl_path.open("w", encoding="utf-8") as jf:
+        for rec in unique_records:
+            jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS master_records (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                archive_count INTEGER NOT NULL,
+                meta_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE VIEW IF NOT EXISTS tracker_summary AS
+            SELECT
+                kind,
+                COUNT(*) AS item_count,
+                SUM(size) AS total_bytes,
+                SUM(archive_count) AS total_archive_members
+            FROM master_records
+            GROUP BY kind
+            """
+        )
+        for rec in unique_records:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO master_records (
+                    record_id, kind, path, size, sha256, archive_count, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec["record_id"],
+                    rec["kind"],
+                    rec["path"],
+                    rec["size"],
+                    rec["sha256"],
+                    rec["archive_count"],
+                    rec["meta_json"],
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with manifest_path.open("w", encoding="utf-8") as mf:
+        for artifact in (jsonl_path, db_path):
+            mf.write(f"{sha256_file(artifact)}  {artifact.name}\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Index files, archives, Git status, and SHA-256 hashes.")
+    parser.add_argument("--root", type=Path, required=True, help="Target directory or workspace root to index")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for JSONL, SQLite, and manifest")
+    args = parser.parse_args()
+
+    records = collect_records(args.root, args.out_dir)
+    write_master_outputs(records, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()
+mkdir -p ~/adpbetty-workspace && cd ~/adpbetty-workspace
+
+for repo in sovereign-global-law-hub yt-sponsor-monitor-hub ldaputils Brandy-lynn-snyder-studio; do
+  if [ ! -d "$repo/.git" ]; then
+    git clone "https://github.com/re1Lucky365/${repo}.git"
+  else
+    git -C "$repo" fetch --all --prune && git -C "$repo" reset --hard origin/main && git -C "$repo" clean -fd
+  fi
+done
+keys-badges-permissions-license.mdscra-userra-mla-reference.mdfrom __future__ import annotations
+
+import csv
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+MILITARY_CSV = REPO_ROOT / "staging" / "us-military" / "scra_userra_tracking_manifest.csv"
+MILITARY_DOC = REPO_ROOT / "docs" / "us-military" / "scra-userra-mla-reference.md"
+
+GOVERNANCE_CSV = REPO_ROOT / "staging" / "security" / "keys_badges_permissions_license_manifest.csv"
+GOVERNANCE_DOC = REPO_ROOT / "docs" / "security" / "keys-badges-permissions-license.md"
+
+
+def test_military_reference_doc_contains_all_manifest_rule_ids() -> None:
+    doc_text = MILITARY_DOC.read_text(encoding="utf-8")
+    with MILITARY_CSV.open("r", encoding="utf-8", newline="") as handle:
+        rule_ids = [row["rule_id"].strip() for row in csv.DictReader(handle)]
+
+    assert rule_ids, "Expected at least one rule_id in military staging CSV"
+    missing = [rid for rid in rule_ids if rid not in doc_text]
+    assert not missing, f"Rule IDs missing from {MILITARY_DOC.name}: {missing}"
+
+
+def test_governance_reference_doc_contains_all_manifest_artifact_ids() -> None:
+    doc_text = GOVERNANCE_DOC.read_text(encoding="utf-8")
+    with GOVERNANCE_CSV.open("r", encoding="utf-8", newline="") as handle:
+        artifact_ids = [row["artifact_id"].strip() for row in csv.DictReader(handle)]
+
+    assert artifact_ids, "Expected at least one artifact_id in governance staging CSV"
+    missing = [aid for aid in artifact_ids if aid not in doc_text]
+    assert not missing, f"Artifact IDs missing from {GOVERNANCE_DOC.name}: {missing}"
+scra-userra-mla-reference.md
+SHELL := /usr/bin/env bash
+PYTHON := python3
+STORE_BASE := /tmp/sovereign_law_hub_verify
+
+.PHONY: test validate-staging-rows verify-docs-sync ingest-military ingest-governance verify-invariants verify-all lock-staging clean
+
+validate-staging-rows:
+	pytest -v pipelines/test_staging_schema_rows.py
+
+verify-docs-sync:
+	pytest -v pipelines/test_docs_manifest_sync.py
+
+test: validate-staging-rows verify-docs-sync
+	pytest -v \
+		pipelines/test_ingest_scra_userra.py \
+		pipelines/test_ingest_governance_artifacts.py \
+		pipelines/test_check_governance_invariants.py
+
+ingest-military: validate-staging-rows
+	$(PYTHON) pipelines/ingest_scra_userra.py \
+		--staging-csv staging/us-military/scra_userra_tracking_manifest.csv \
+		--schema schemas/us-military-statutory-record.schema.json \
+		--out-dir $(STORE_BASE)/military
+	(cd $(STORE_BASE)/military && sha256sum -c MANIFEST.sha256)
+
+ingest-governance: validate-staging-rows
+	$(PYTHON) pipelines/ingest_governance_artifacts.py \
+		--staging-csv staging/security/keys_badges_permissions_license_manifest.csv \
+		--schema schemas/key-badge-permission-license.schema.json \
+		--out-dir $(STORE_BASE)/governance
+	(cd $(STORE_BASE)/governance && sha256sum -c MANIFEST.sha256)
+
+verify-invariants: ingest-governance
+	$(PYTHON) pipelines/check_governance_invariants.py \
+		--jsonl $(STORE_BASE)/governance/governance_artifacts.jsonl \
+		--repo-root .
+
+verify-all: test ingest-military verify-invariants
+	sqlite3 -header -column $(STORE_BASE)/governance/governance_hub.sqlite "SELECT * FROM governance_domain_summary;"
+	sqlite3 -header -column $(STORE_BASE)/military/military_law_hub.sqlite "SELECT * FROM rules_by_statute;"
+
+lock-staging:
+	chmod -R u=rx,go=rx staging/
+	find staging/ -type f -exec chmod 0444 {} +
+
+clean:
+	rm -rf $(STORE_BASE)
+name: Sovereign Global Law Hub CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pipelines-and-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip jsonschema pytest
+
+      - name: Verify docs and staging CSV alignment
+        run: make verify-docs-sync
+
+      - name: Run full test suite, SQLite views, and invariant checks
+        run: make verify-all
+3.1
+# 1. Check doc-to-manifest sync and row-level schema compliance
+make verify-docs-sync
+make validate-staging-rows
+
+# 2. Run full verification pipeline and SQLite view summaries
+make verify-all
+
+# 3. Lock staging inputs read-only and seal offline bundle + SHA-256 digest
+make lock-staging
+bash scripts/seal_law_hub_bundle.sh
+bundle.sh
+DOC.nameREADME.mdyt-sponsor-monitor-hub/
+├── .github/
+│   └── workflows/
+│       └── ci-monitor-pipeline.yml
+├── config/
+│   └── one_way_egress_policy.yaml
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   └── youtube_sponsor.schema.json
+├── pipelines/
+│   └── ingest_yt_sponsors.py
+├── tests/
+│   └── test_yt_sponsor_pipeline.py
+├── data/
+│   ├── staging/          # Read-only drop zone (One-Way-In)
+│   └── store/            # Append-only SQLite, JSONL, MANIFEST.sha256
+├── Makefile
+└── README.md
+ci-monitor-pipeline.ymlone_way_egress_policy.yamltest_yt_sponsor_pipeline.pypipeline_id: "adpBetty-global-yt-sponsor-monitor"
+owner: "re1Lucky365"
+architecture_mode: "one_way_in_no_way_out"
+default_effect: "deny"
+
+ingress:
+  zone: "VLAN_20_WORKLOADS"
+  allowed_sources:
+    - "youtube_data_api_v3"
+    - "sponsor_disclosure_feeds"
+    - "adpbetty_telemetry_stream"
+  validation_required: true
+  deduplication: "sha256_canonical"
+
+storage_boundary:
+  zone: "VLAN_30_BACKUP"
+  write_mode: "append_only"
+  egress_permitted: false
+  external_network_access: "blocked"
+  integrity_verification: "MANIFEST.sha256"
+  retention_policy: "immutable_ledger"
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_channel.schema.json",
+  "title": "YouTubeChannelRecord",
+  "type": "object",
+  "required": ["record_id", "channel_id", "handle", "platform", "pipeline_tag", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "handle": { "type": "string", "pattern": "^@[a-zA-Z0-9._-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "platform": { "type": "string", "const": "youtube" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "subscriber_count": { "type": "integer", "minimum": 0 },
+    "video_count": { "type": "integer", "minimum": 0 },
+    "monetization_status": { "type": "string", "enum": ["active", "limited", "demonetized", "unknown"] },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_sponsor.schema.json",
+  "title": "YouTubeSponsorRecord",
+  "type": "object",
+  "required": ["record_id", "sponsor_id", "sponsor_name", "channel_id", "video_id", "pipeline_tag", "status", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sponsor_id": { "type": "string", "minLength": 3 },
+    "sponsor_name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "video_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{11}$" },
+    "disclosure_type": { "type": "string", "enum": ["paid_promotion", "affiliate", "brand_deal", "unverified"] },
+    "deliverable_url": { "type": "string", "format": "uri" },
+    "status": { "type": "string", "enum": ["active", "pending", "completed", "flagged"] },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+#!/usr/bin/env python3
+"""One-Way-In / No-Way-Out YouTube Channel & Sponsor Pipeline (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = BASE_DIR / "schemas"
+STAGING_DIR = BASE_DIR / "data" / "staging"
+STORE_DIR = BASE_DIR / "data" / "store"
+
+
+def canonical_sha256(payload: dict) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("record_id", "ingested_at")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_schema(name: str) -> dict:
+    with open(SCHEMA_DIR / name, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS youtube_channels (
+            record_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            title TEXT,
+            subscriber_count INTEGER,
+            monetization_status TEXT,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS youtube_sponsors (
+            record_id TEXT PRIMARY KEY,
+            sponsor_id TEXT NOT NULL,
+            sponsor_name TEXT NOT NULL,
+            category TEXT,
+            channel_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            disclosure_type TEXT,
+            status TEXT NOT NULL,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE VIEW IF NOT EXISTS sponsor_channel_summary AS
+        SELECT
+            c.handle,
+            c.channel_id,
+            COUNT(s.record_id) AS total_sponsorships,
+            SUM(CASE WHEN s.status = 'active' THEN 1 ELSE 0 END) AS active_deals
+        FROM youtube_channels c
+        LEFT JOIN youtube_sponsors s ON c.channel_id = s.channel_id
+        GROUP BY c.channel_id, c.handle;
+        """
+    )
+    return conn
+
+
+def write_manifest(store_dir: Path) -> None:
+    manifest_path = store_dir / "MANIFEST.sha256"
+    lines = []
+    for file_path in sorted(store_dir.iterdir()):
+        if file_path.is_file() and file_path.name != "MANIFEST.sha256":
+            digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {file_path.name}")
+    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def run_ingestion() -> None:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+
+    channel_schema = load_schema("youtube_channel.schema.json")
+    sponsor_schema = load_schema("youtube_sponsor.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for json_file in sorted(STAGING_DIR.glob("*.json")):
+        records = json.loads(json_file.read_text(encoding="utf-8"))
+        if isinstance(r
+#!/usr/bin/env python3
+"""Index files, archive members, Git repository status, and SHA-256 digests into JSONL + SQLite."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_archive(path: Path) -> list[dict]:
+    entries: list[dict] = []
+    lower = path.name.lower()
+    try:
+        if lower.endswith(".zip") and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw = zf.read(info.filename)
+                    entries.append({
+                        "member": info.filename,
+                        "size": info.file_size,
+                        "sha256": sha256_bytes(raw),
+                    })
+        elif lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")) and tarfile.is_tarfile(path):
+            with tarfile.open(path, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    raw = extracted.read() if extracted else b""
+                    entries.append({
+                        "member": member.name,
+                        "size": member.size,
+                        "sha256": sha256_bytes(raw),
+                    })
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        entries.append({"member": "<error>", "error": str(exc)})
+    return entries
+
+
+def git_repo_info(repo_dir: Path) -> dict | None:
+    if not (repo_dir / ".git").exists():
+        return None
+    info: dict = {"repo_path": str(repo_dir), "head": "", "branch": "", "dirty": False, "unreachable_objects": 0}
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if head.returncode == 0:
+            info["head"] = head.stdout.strip()
+
+        branch = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if branch.returncode == 0:
+            info["branch"] = branch.stdout.strip()
+
+        status = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if status.returncode == 0:
+            info["dirty"] = bool(status.stdout.strip())
+
+        fsck = subprocess.run(
+            ["git", "-C", str(repo_dir), "fsck", "--unreachable", "--dangling", "--no-reflogs"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        if fsck.returncode == 0:
+            info["unreachable_objects"] = sum(
+                1 for line in fsck.stdout.splitlines() if line.startswith(("unreachable ", "dangling "))
+            )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        info["git_error"] = str(exc)
+    return info
+
+
+def collect_records(root: Path, out_dir: Path) -> list[dict]:
+    records: list[dict] = []
+    out_resolved = out_dir.resolve()
+
+    for current_root, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current_root)
+        if current_path.resolve() == out_resolved or out_resolved in current_path.resolve().parents:
+            dirs[:] = []
+            continue
+
+        git_meta = git_repo_info(current_path)
+        if git_meta is not None:
+            git_payload = json.dumps(git_meta, sort_keys=True)
+            records.append({
+                "record_id": sha256_bytes(f"git:{current_path}:{git_meta.get('head','')}".encode()),
+                "kind": "git_repo",
+                "path": str(current_path),
+                "size": 0,
+                "sha256": sha256_bytes(git_payload.encode()),
+                "archive_count": 0,
+                "meta_json": git_payload,
+            })
+
+        for fname in sorted(files):
+            fpath = current_path / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            try:
+                st = fpath.lstat()
+                digest = sha256_file(fpath)
+            except OSError as exc:
+                records.append({
+                    "record_id": sha256_bytes(f"err:{fpath}:{exc}".encode()),
+                    "kind": "file_error",
+                    "path": str(fpath),
+                    "size": 0,
+                    "sha256": "",
+                    "archive_count": 0,
+                    "meta_json": json.dumps({"error": str(exc)}, sort_keys=True),
+                })
+                continue
+
+            archive_entries = inspect_archive(fpath)
+            kind = "archive" if archive_entries else "file"
+            meta = {
+                "mode": oct(st.st_mode & 0o7777),
+                "mtime_ns": st.st_mtime_ns,
+                "archive_entries": archive_entries,
+            }
+            records.append({
+                "record_id": sha256_bytes(f"{kind}:{fpath}:{digest}".encode()),
+                "kind": kind,
+                "path": str(fpath),
+                "size": st.st_size,
+                "sha256": digest,
+                "archive_count": len(archive_entries),
+                "meta_json": json.dumps(meta, sort_keys=True),
+            })
+
+        dirs.sort()
+
+    return records
+
+
+def write_master_outputs(records: list[dict], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / "master_records.jsonl"
+    db_path = out_dir / "master_tracker.db"
+    manifest_path = out_dir / "MASTER_MANIFEST.sha256"
+
+    seen: set[str] = set()
+    unique_records: list[dict] = []
+    for rec in records:
+        rid = rec["record_id"]
+        if rid not in seen:
+            seen.add(rid)
+            unique_records.append(rec)
+
+    with jsonl_path.open("w", encoding="utf-8") as jf:
+        for rec in unique_records:
+            jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS master_records (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                archive_count INTEGER NOT NULL,
+                meta_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE VIEW IF NOT EXISTS tracker_summary AS
+            SELECT
+                kind,
+                COUNT(*) AS item_count,
+                SUM(size) AS total_bytes,
+                SUM(archive_count) AS total_archive_members
+            FROM master_records
+            GROUP BY kind
+            """
+        )
+        for rec in unique_records:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO master_records (
+                    record_id, kind, path, size, sha256, archive_count, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec["record_id"],
+                    rec["kind"],
+                    rec["path"],
+                    rec["size"],
+                    rec["sha256"],
+                    rec["archive_count"],
+                    rec["meta_json"],
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with manifest_path.open("w", encoding="utf-8") as mf:
+        for artifact in (jsonl_path, db_path):
+            mf.write(f"{sha256_file(artifact)}  {artifact.name}\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Index files, archives, Git status, and SHA-256 hashes.")
+    parser.add_argument("--root", type=Path, required=True, help="Target directory or workspace root to index")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for JSONL, SQLite, and manifest")
+    args = parser.parse_args()
+
+    records = collect_records(args.root, args.out_dir)
+    write_master_outputs(records, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()
+mkdir -p ~/adpbetty-workspace && cd ~/adpbetty-workspace
+
+for repo in sovereign-global-law-hub yt-sponsor-monitor-hub ldaputils Brandy-lynn-snyder-studio; do
+  if [ ! -d "$repo/.git" ]; then
+    git clone "https://github.com/re1Lucky365/${repo}.git"
+  else
+    git -C "$repo" fetch --all --prune && git -C "$repo" reset --hard origin/main && git -C "$repo" clean -fd
+  fi
+done
+keys-badges-permissions-license.mdscra-userra-mla-reference.mdfrom __future__ import annotations
+
+import csv
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+MILITARY_CSV = REPO_ROOT / "staging" / "us-military" / "scra_userra_tracking_manifest.csv"
+MILITARY_DOC = REPO_ROOT / "docs" / "us-military" / "scra-userra-mla-reference.md"
+
+GOVERNANCE_CSV = REPO_ROOT / "staging" / "security" / "keys_badges_permissions_license_manifest.csv"
+GOVERNANCE_DOC = REPO_ROOT / "docs" / "security" / "keys-badges-permissions-license.md"
+
+
+def test_military_reference_doc_contains_all_manifest_rule_ids() -> None:
+    doc_text = MILITARY_DOC.read_text(encoding="utf-8")
+    with MILITARY_CSV.open("r", encoding="utf-8", newline="") as handle:
+        rule_ids = [row["rule_id"].strip() for row in csv.DictReader(handle)]
+
+    assert rule_ids, "Expected at least one rule_id in military staging CSV"
+    missing = [rid for rid in rule_ids if rid not in doc_text]
+    assert not missing, f"Rule IDs missing from {MILITARY_DOC.name}: {missing}"
+
+
+def test_governance_reference_doc_contains_all_manifest_artifact_ids() -> None:
+    doc_text = GOVERNANCE_DOC.read_text(encoding="utf-8")
+    with GOVERNANCE_CSV.open("r", encoding="utf-8", newline="") as handle:
+        artifact_ids = [row["artifact_id"].strip() for row in csv.DictReader(handle)]
+
+    assert artifact_ids, "Expected at least one artifact_id in governance staging CSV"
+    missing = [aid for aid in artifact_ids if aid not in doc_text]
+    assert not missing, f"Artifact IDs missing from {GOVERNANCE_DOC.name}: {missing}"
+scra-userra-mla-reference.md
+SHELL := /usr/bin/env bash
+PYTHON := python3
+STORE_BASE := /tmp/sovereign_law_hub_verify
+
+.PHONY: test validate-staging-rows verify-docs-sync ingest-military ingest-governance verify-invariants verify-all lock-staging clean
+
+validate-staging-rows:
+	pytest -v pipelines/test_staging_schema_rows.py
+
+verify-docs-sync:
+	pytest -v pipelines/test_docs_manifest_sync.py
+
+test: validate-staging-rows verify-docs-sync
+	pytest -v \
+		pipelines/test_ingest_scra_userra.py \
+		pipelines/test_ingest_governance_artifacts.py \
+		pipelines/test_check_governance_invariants.py
+
+ingest-military: validate-staging-rows
+	$(PYTHON) pipelines/ingest_scra_userra.py \
+		--staging-csv staging/us-military/scra_userra_tracking_manifest.csv \
+		--schema schemas/us-military-statutory-record.schema.json \
+		--out-dir $(STORE_BASE)/military
+	(cd $(STORE_BASE)/military && sha256sum -c MANIFEST.sha256)
+
+ingest-governance: validate-staging-rows
+	$(PYTHON) pipelines/ingest_governance_artifacts.py \
+		--staging-csv staging/security/keys_badges_permissions_license_manifest.csv \
+		--schema schemas/key-badge-permission-license.schema.json \
+		--out-dir $(STORE_BASE)/governance
+	(cd $(STORE_BASE)/governance && sha256sum -c MANIFEST.sha256)
+
+verify-invariants: ingest-governance
+	$(PYTHON) pipelines/check_governance_invariants.py \
+		--jsonl $(STORE_BASE)/governance/governance_artifacts.jsonl \
+		--repo-root .
+
+verify-all: test ingest-military verify-invariants
+	sqlite3 -header -column $(STORE_BASE)/governance/governance_hub.sqlite "SELECT * FROM governance_domain_summary;"
+	sqlite3 -header -column $(STORE_BASE)/military/military_law_hub.sqlite "SELECT * FROM rules_by_statute;"
+
+lock-staging:
+	chmod -R u=rx,go=rx staging/
+	find staging/ -type f -exec chmod 0444 {} +
+
+clean:
+	rm -rf $(STORE_BASE)
+name: Sovereign Global Law Hub CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pipelines-and-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip jsonschema pytest
+
+      - name: Verify docs and staging CSV alignment
+        run: make verify-docs-sync
+
+      - name: Run full test suite, SQLite views, and invariant checks
+        run: make verify-all
+3.1
+# 1. Check doc-to-manifest sync and row-level schema compliance
+make verify-docs-sync
+make validate-staging-rows
+
+# 2. Run full verification pipeline and SQLite view summaries
+make verify-all
+
+# 3. Lock staging inputs read-only and seal offline bundle + SHA-256 digest
+make lock-staging
+bash scripts/seal_law_hub_bundle.sh
+bundle.sh
+DOC.nameREADME.mdyt-sponsor-monitor-hub/
+├── .github/
+│   └── workflows/
+│       └── ci-monitor-pipeline.yml
+├── config/
+│   └── one_way_egress_policy.yaml
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   └── youtube_sponsor.schema.json
+├── pipelines/
+│   └── ingest_yt_sponsors.py
+├── tests/
+│   └── test_yt_sponsor_pipeline.py
+├── data/
+│   ├── staging/          # Read-only drop zone (One-Way-In)
+│   └── store/            # Append-only SQLite, JSONL, MANIFEST.sha256
+├── Makefile
+└── README.md
+ci-monitor-pipeline.ymlone_way_egress_policy.yamltest_yt_sponsor_pipeline.pypipeline_id: "adpBetty-global-yt-sponsor-monitor"
+owner: "re1Lucky365"
+architecture_mode: "one_way_in_no_way_out"
+default_effect: "deny"
+
+ingress:
+  zone: "VLAN_20_WORKLOADS"
+  allowed_sources:
+    - "youtube_data_api_v3"
+    - "sponsor_disclosure_feeds"
+    - "adpbetty_telemetry_stream"
+  validation_required: true
+  deduplication: "sha256_canonical"
+
+storage_boundary:
+  zone: "VLAN_30_BACKUP"
+  write_mode: "append_only"
+  egress_permitted: false
+  external_network_access: "blocked"
+  integrity_verification: "MANIFEST.sha256"
+  retention_policy: "immutable_ledger"
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_channel.schema.json",
+  "title": "YouTubeChannelRecord",
+  "type": "object",
+  "required": ["record_id", "channel_id", "handle", "platform", "pipeline_tag", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "handle": { "type": "string", "pattern": "^@[a-zA-Z0-9._-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "platform": { "type": "string", "const": "youtube" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "subscriber_count": { "type": "integer", "minimum": 0 },
+    "video_count": { "type": "integer", "minimum": 0 },
+    "monetization_status": { "type": "string", "enum": ["active", "limited", "demonetized", "unknown"] },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_sponsor.schema.json",
+  "title": "YouTubeSponsorRecord",
+  "type": "object",
+  "required": ["record_id", "sponsor_id", "sponsor_name", "channel_id", "video_id", "pipeline_tag", "status", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sponsor_id": { "type": "string", "minLength": 3 },
+    "sponsor_name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "video_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{11}$" },
+    "disclosure_type": { "type": "string", "enum": ["paid_promotion", "affiliate", "brand_deal", "unverified"] },
+    "deliverable_url": { "type": "string", "format": "uri" },
+    "status": { "type": "string", "enum": ["active", "pending", "completed", "flagged"] },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+#!/usr/bin/env python3
+"""One-Way-In / No-Way-Out YouTube Channel & Sponsor Pipeline (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = BASE_DIR / "schemas"
+STAGING_DIR = BASE_DIR / "data" / "staging"
+STORE_DIR = BASE_DIR / "data" / "store"
+
+
+def canonical_sha256(payload: dict) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("record_id", "ingested_at")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_schema(name: str) -> dict:
+    with open(SCHEMA_DIR / name, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS youtube_channels (
+            record_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            title TEXT,
+            subscriber_count INTEGER,
+            monetization_status TEXT,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS youtube_sponsors (
+            record_id TEXT PRIMARY KEY,
+            sponsor_id TEXT NOT NULL,
+            sponsor_name TEXT NOT NULL,
+            category TEXT,
+            channel_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            disclosure_type TEXT,
+            status TEXT NOT NULL,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE VIEW IF NOT EXISTS sponsor_channel_summary AS
+        SELECT
+            c.handle,
+            c.channel_id,
+            COUNT(s.record_id) AS total_sponsorships,
+            SUM(CASE WHEN s.status = 'active' THEN 1 ELSE 0 END) AS active_deals
+        FROM youtube_channels c
+        LEFT JOIN youtube_sponsors s ON c.channel_id = s.channel_id
+        GROUP BY c.channel_id, c.handle;
+        """
+    )
+    return conn
+
+
+def write_manifest(store_dir: Path) -> None:
+    manifest_path = store_dir / "MANIFEST.sha256"
+    lines = []
+    for file_path in sorted(store_dir.iterdir()):
+        if file_path.is_file() and file_path.name != "MANIFEST.sha256":
+            digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {file_path.name}")
+    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def run_ingestion() -> None:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+
+    channel_schema = load_schema("youtube_channel.schema.json")
+    sponsor_schema = load_schema("youtube_sponsor.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for json_file in sorted(STAGING_DIR.glob("*.json")):
+        records = json.loads(json_file.read_text(encoding="utf-8"))
+        if isinstance(r
 mkdir -p ~/adpbetty-workspace && cd ~/adpbetty-workspace
 
 for repo in sovereign-global-law-hub yt-sponsor-monitor-hub ldaputils Brandy-lynn-snyder-studio; do
