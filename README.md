@@ -540,6 +540,550 @@ GROUP BY subject_domain, credential_category;
                             rec["subject_id"],
                             rec["subject_domain"],
                             rec["grant_code"],
+docker run --rm \
+  --
+mkdir -p ~/adpbetty-workspace && cd ~/adpbetty-workspace
+
+for repo in sovereign-global-law-hub yt-sponsor-monitor-hub ldaputils Brandy-lynn-snyder-studio; do
+  if [ ! -d "$repo/.git" ]; then
+    git clone "https://github.com/re1Lucky365/${repo}.git"
+  else
+    git -C "$repo" fetch --all --prune && git -C "$repo" reset --hard origin/main && git -C "$repo" clean -fd
+  fi
+done
+keys-badges-permissions-license.mdscra-userra-mla-reference.mdfrom __future__ import annotations
+
+import csv
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+MILITARY_CSV = REPO_ROOT / "staging" / "us-military" / "scra_userra_tracking_manifest.csv"
+MILITARY_DOC = REPO_ROOT / "docs" / "us-military" / "scra-userra-mla-reference.md"
+
+GOVERNANCE_CSV = REPO_ROOT / "staging" / "security" / "keys_badges_permissions_license_manifest.csv"
+GOVERNANCE_DOC = REPO_ROOT / "docs" / "security" / "keys-badges-permissions-license.md"
+
+
+def test_military_reference_doc_contains_all_manifest_rule_ids() -> None:
+    doc_text = MILITARY_DOC.read_text(encoding="utf-8")
+    with MILITARY_CSV.open("r", encoding="utf-8", newline="") as handle:
+        rule_ids = [row["rule_id"].strip() for row in csv.DictReader(handle)]
+
+    assert rule_ids, "Expected at least one rule_id in military staging CSV"
+    missing = [rid for rid in rule_ids if rid not in doc_text]
+    assert not missing, f"Rule IDs missing from {MILITARY_DOC.name}: {missing}"
+
+
+def test_governance_reference_doc_contains_all_manifest_artifact_ids() -> None:
+    doc_text = GOVERNANCE_DOC.read_text(encoding="utf-8")
+    with GOVERNANCE_CSV.open("r", encoding="utf-8", newline="") as handle:
+        artifact_ids = [row["artifact_id"].strip() for row in csv.DictReader(handle)]
+
+    assert artifact_ids, "Expected at least one artifact_id in governance staging CSV"
+    missing = [aid for aid in artifact_ids if aid not in doc_text]
+    assert not missing, f"Artifact IDs missing from {GOVERNANCE_DOC.name}: {missing}"
+scra-userra-mla-reference.md
+SHELL := /usr/bin/env bash
+PYTHON := python3
+STORE_BASE := /tmp/sovereign_law_hub_verify
+
+.PHONY: test validate-staging-rows verify-docs-sync ingest-military ingest-governance verify-invariants verify-all lock-staging clean
+
+validate-staging-rows:
+	pytest -v pipelines/test_staging_schema_rows.py
+
+verify-docs-sync:
+	pytest -v pipelines/test_docs_manifest_sync.py
+
+test: validate-staging-rows verify-docs-sync
+	pytest -v \
+		pipelines/test_ingest_scra_userra.py \
+		pipelines/test_ingest_governance_artifacts.py \
+		pipelines/test_check_governance_invariants.py
+
+ingest-military: validate-staging-rows
+	$(PYTHON) pipelines/ingest_scra_userra.py \
+		--staging-csv staging/us-military/scra_userra_tracking_manifest.csv \
+		--schema schemas/us-military-statutory-record.schema.json \
+		--out-dir $(STORE_BASE)/military
+	(cd $(STORE_BASE)/military && sha256sum -c MANIFEST.sha256)
+
+ingest-governance: validate-staging-rows
+	$(PYTHON) pipelines/ingest_governance_artifacts.py \
+		--staging-csv staging/security/keys_badges_permissions_license_manifest.csv \
+		--schema schemas/key-badge-permission-license.schema.json \
+		--out-dir $(STORE_BASE)/governance
+	(cd $(STORE_BASE)/governance && sha256sum -c MANIFEST.sha256)
+
+verify-invariants: ingest-governance
+	$(PYTHON) pipelines/check_governance_invariants.py \
+		--jsonl $(STORE_BASE)/governance/governance_artifacts.jsonl \
+		--repo-root .
+
+verify-all: test ingest-military verify-invariants
+	sqlite3 -header -column $(STORE_BASE)/governance/governance_hub.sqlite "SELECT * FROM governance_domain_summary;"
+	sqlite3 -header -column $(STORE_BASE)/military/military_law_hub.sqlite "SELECT * FROM rules_by_statute;"
+
+lock-staging:
+	chmod -R u=rx,go=rx staging/
+	find staging/ -type f -exec chmod 0444 {} +
+
+clean:
+	rm -rf $(STORE_BASE)
+name: Sovereign Global Law Hub CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pipelines-and-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip jsonschema pytest
+
+      - name: Verify docs and staging CSV alignment
+        run: make verify-docs-sync
+
+      - name: Run full test suite, SQLite views, and invariant checks
+        run: make verify-all
+3.1
+# 1. Check doc-to-manifest sync and row-level schema compliance
+make verify-docs-sync
+make validate-staging-rows
+
+# 2. Run full verification pipeline and SQLite view summaries
+make verify-all
+
+# 3. Lock staging inputs read-only and seal offline bundle + SHA-256 digest
+make lock-staging
+bash scripts/seal_law_hub_bundle.sh
+bundle.sh
+DOC.nameREADME.mdyt-sponsor-monitor-hub/
+├── .github/
+│   └── workflows/
+│       └── ci-monitor-pipeline.yml
+├── config/
+│   └── one_way_egress_policy.yaml
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   └── youtube_sponsor.schema.json
+├── pipelines/
+│   └── ingest_yt_sponsors.py
+├── tests/
+│   └── test_yt_sponsor_pipeline.py
+├── data/
+│   ├── staging/          # Read-only drop zone (One-Way-In)
+│   └── store/            # Append-only SQLite, JSONL, MANIFEST.sha256
+├── Makefile
+└── README.md
+ci-monitor-pipeline.ymlone_way_egress_policy.yamltest_yt_sponsor_pipeline.pypipeline_id: "adpBetty-global-yt-sponsor-monitor"
+owner: "re1Lucky365"
+architecture_mode: "one_way_in_no_way_out"
+default_effect: "deny"
+
+ingress:
+  zone: "VLAN_20_WORKLOADS"
+  allowed_sources:
+    - "youtube_data_api_v3"
+    - "sponsor_disclosure_feeds"
+    - "adpbetty_telemetry_stream"
+  validation_required: true
+  deduplication: "sha256_canonical"
+
+storage_boundary:
+  zone: "VLAN_30_BACKUP"
+  write_mode: "append_only"
+  egress_permitted: false
+  external_network_access: "blocked"
+  integrity_verification: "MANIFEST.sha256"
+  retention_policy: "immutable_ledger"
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_channel.schema.json",
+  "title": "YouTubeChannelRecord",
+  "type": "object",
+  "required": ["record_id", "channel_id", "handle", "platform", "pipeline_tag", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "handle": { "type": "string", "pattern": "^@[a-zA-Z0-9._-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "platform": { "type": "string", "const": "youtube" },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "subscriber_count": { "type": "integer", "minimum": 0 },
+    "video_count": { "type": "integer", "minimum": 0 },
+    "monetization_status": { "type": "string", "enum": ["active", "limited", "demonetized", "unknown"] },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/youtube_sponsor.schema.json",
+  "title": "YouTubeSponsorRecord",
+  "type": "object",
+  "required": ["record_id", "sponsor_id", "sponsor_name", "channel_id", "video_id", "pipeline_tag", "status", "ingested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sponsor_id": { "type": "string", "minLength": 3 },
+    "sponsor_name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string" },
+    "channel_id": { "type": "string", "pattern": "^UC[a-zA-Z0-9_-]{22}$" },
+    "video_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{11}$" },
+    "disclosure_type": { "type": "string", "enum": ["paid_promotion", "affiliate", "brand_deal", "unverified"] },
+    "deliverable_url": { "type": "string", "format": "uri" },
+    "status": { "type": "string", "enum": ["active", "pending", "completed", "flagged"] },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  }
+}
+#!/usr/bin/env python3
+"""One-Way-In / No-Way-Out YouTube Channel & Sponsor Pipeline (adpBetty)."""
+
+import csv
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from jsonschema import validate
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = BASE_DIR / "schemas"
+STAGING_DIR = BASE_DIR / "data" / "staging"
+STORE_DIR = BASE_DIR / "data" / "store"
+
+
+def canonical_sha256(payload: dict) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("record_id", "ingested_at")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_schema(name: str) -> dict:
+    with open(SCHEMA_DIR / name, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS youtube_channels (
+            record_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            title TEXT,
+            subscriber_count INTEGER,
+            monetization_status TEXT,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS youtube_sponsors (
+            record_id TEXT PRIMARY KEY,
+            sponsor_id TEXT NOT NULL,
+            sponsor_name TEXT NOT NULL,
+            category TEXT,
+            channel_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            disclosure_type TEXT,
+            status TEXT NOT NULL,
+            pipeline_tag TEXT NOT NULL,
+            ingested_at TEXT NOT NULL
+        );
+
+        CREATE VIEW IF NOT EXISTS sponsor_channel_summary AS
+        SELECT
+            c.handle,
+            c.channel_id,
+            COUNT(s.record_id) AS total_sponsorships,
+            SUM(CASE WHEN s.status = 'active' THEN 1 ELSE 0 END) AS active_deals
+        FROM youtube_channels c
+        LEFT JOIN youtube_sponsors s ON c.channel_id = s.channel_id
+        GROUP BY c.channel_id, c.handle;
+        """
+    )
+    return conn
+
+
+def write_manifest(store_dir: Path) -> None:
+    manifest_path = store_dir / "MANIFEST.sha256"
+    lines = []
+    for file_path in sorted(store_dir.iterdir()):
+        if file_path.is_file() and file_path.name != "MANIFEST.sha256":
+            digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {file_path.name}")
+    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def run_ingestion() -> None:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+
+    channel_schema = load_schema("youtube_channel.schema.json")
+    sponsor_schema = load_schema("youtube_sponsor.schema.json")
+    conn = init_db(STORE_DIR / "adpbetty_yt_monitor.db")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for json_file in sorted(STAGING_DIR.glob("*.json")):
+        records = json.loads(json_file.read_text(encoding="utf-8"))
+        if isinstance(records, dict):
+            records = [records]
+
+        for rec in records:
+            rec.setdefault("pipeline_tag", "adpBetty")
+            rec["ingested_at"] = now_iso
+            rec["record_id"] = canonical_sha256(rec)
+
+            if "sponsor_id" in rec:
+                validate(instance=rec, schema=sponsor_schema)
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO youtube_sponsors
+                    (record_id, sponsor_id, sponsor_name, category, channel_id, video_id, disclosure_type, status, pipeline_tag, ingested_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rec["record_id"],
+                        rec["sponsor_id"],
+                        rec["sponsor_name"],
+                        rec.get("category", "general"),
+                        rec["channel_id"],
+                        rec["video_id"],
+                        rec.get("disclosure_type", "unverified"),
+                        rec["status"],
+                        rec["pipeline_tag"],
+                        rec["ingested_at"],
+                    ),
+                )
+                if cur.rowcount:
+                    with open(STORE_DIR / "youtube_sponsors.jsonl", "a", encoding="utf-8") as jf:
+                        jf.write(json.dumps(rec, sort_keys=True) + "\n")
+            else:
+                validate(instance=rec, schema=channel_schema)
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO youtube_channels
+                    (record_id, channel_id, handle, title, subscriber_count, monetization_status, pipeline_tag, ingested_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rec["record_id"],
+                        rec["channel_id"],
+                        rec["handle"],
+                        rec.get("title", ""),
+                        rec.get("subscriber_count", 0),
+                        rec.get("monetization_status", "unknown"),
+                        rec["pipeline_tag"],
+                        rec["ingested_at"],
+                    ),
+                )
+                if cur.rowcount:
+                    with open(STORE_DIR / "youtube_channels.jsonl", "a", encoding="utf-8") as jf:
+                        jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn.commit()
+
+    # Export summary CSV
+    rows = conn.execute("SELECT * FROM sponsor_channel_summary").fetchall()
+    with open(STORE_DIR / "sponsor_channel_summary.csv", "w", newline="", encoding="utf-8") as cf:
+        writer = csv.writer(cf)
+        writer.writerow(["handle", "channel_id", "total_sponsorships", "active_deals"])
+        writer.writerows(rows)
+
+    conn.close()
+    write_manifest(STORE_DIR)
+
+
+if __name__ == "__main__":
+    run_ingestion()
+.PHONY: ingest verify-manifest lock-staging test
+
+ingest:
+	python3 pipelines/ingest_yt_sponsors.py
+
+verify-manifest:
+	cd data/store && sha256sum -c MANIFEST.sha256
+
+lock-staging:
+	chmod -R a-w data/staging
+
+test:
+	pytest -v
+re1Lucky365/yt-sponsor-monitor-hub/
+├── schemas/
+│   ├── youtube_channel.schema.json
+│   ├── youtube_sponsor.schema.json
+│   ├── hollywood_entertainment.schema.json
+│   └── governance_credentials.schema.json   # NEW: Master keys, badges, permissions, licenses
+├── pipelines/
+│   └── ingest_yt_sponsors.py                # Routes & deduplicates all 4 entity domains
+├── tests/
+│   ├── test_yt_sponsor_hub.py
+│   └── test_governance_credentials.py       # NEW: Schema, view, and tamper tests
+└── data/store/
+    ├── adpbetty_yt_monitor.db
+    ├── governance_credentials.jsonl
+    ├── governance_domain_summary.csv
+    └── MANIFEST.sha256
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/re1Lucky365/yt-sponsor-monitor-hub/schemas/governance_credentials.schema.json",
+  "title": "GovernanceCredentialRecord",
+  "type": "object",
+  "required": [
+    "record_id",
+    "credential_id",
+    "credential_category",
+    "subject_id",
+    "subject_domain",
+    "grant_code",
+    "issuer",
+    "status",
+    "pipeline_tag",
+    "ingested_at"
+  ],
+  "properties": {
+    "record_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "credential_id": { "type": "string", "minLength": 1 },
+    "credential_category": {
+      "type": "string",
+      "enum": ["master_key", "badge", "permission", "license"]
+    },
+    "subject_id": { "type": "string", "minLength": 1 },
+    "subject_domain": {
+      "type": "string",
+      "enum": ["youtube_channel", "youtube_sponsor", "hollywood_entertainment", "system_operator"]
+    },
+    "grant_code": { "type": "string", "minLength": 1 },
+    "key_fingerprint_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "scope": { "type": "string" },
+    "issuer": { "type": "string", "minLength": 1 },
+    "expires_at": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["active", "pending", "suspended", "revoked", "expired"]
+    },
+    "pipeline_tag": { "type": "string", "const": "adpBetty" },
+    "ingested_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "credential_category": { "const": "master_key" } }
+      },
+      "then": {
+        "required": ["key_fingerprint_sha256"]
+      }
+    }
+  ],
+  "additionalProperties": false
+}
+CREATE TABLE IF NOT EXISTS governance_credentials (
+    record_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL,
+    credential_category TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_domain TEXT NOT NULL,
+    grant_code TEXT NOT NULL,
+    key_fingerprint_sha256 TEXT,
+    scope TEXT,
+    issuer TEXT NOT NULL,
+    expires_at TEXT,
+    status TEXT NOT NULL,
+    pipeline_tag TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS governance_domain_summary AS
+SELECT
+    subject_domain,
+    credential_category,
+    COUNT(record_id) AS total_credentials,
+    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+    SUM(CASE WHEN status IN ('revoked', 'suspended', 'expired') THEN 1 ELSE 0 END) AS inactive_count
+FROM governance_credentials
+GROUP BY subject_domain, credential_category;
+[
+  {
+    "credential_id": "MK-ADPBETTY-ROOT-01",
+    "credential_category": "master_key",
+    "subject_id": "re1Lucky365",
+    "subject_domain": "system_operator",
+    "grant_code": "MASTER_SIGNING_AUTHORITY",
+    "key_fingerprint_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope": "manifest_sign_and_lock",
+    "issuer": "adpBetty-Governance-CA",
+    "status": "active"
+  },
+  {
+    "credential_id": "BDG-YT-PARTNER-01",
+    "credential_category": "badge",
+    "subject_id": "UC_TEST_001",
+    "subject_domain": "youtube_channel",
+    "grant_code": "VERIFIED_OFFICIAL_CHANNEL",
+    "scope": "youtube_partner_program",
+    "issuer": "YouTube-Trust-Verification",
+    "status": "active"
+  },
+  {
+    "credential_id": "PRM-SPONSOR-DISCLOSE-01",
+    "credential_category": "permission",
+    "subject_id": "SP_STUDIO_99",
+    "subject_domain": "youtube_sponsor",
+    "grant_code": "PAID_PROMOTION_PLACEMENT_OK",
+    "scope": "video_sponsorship_integration",
+    "issuer": "FTC-Disclosure-Compliance",
+    "status": "active"
+  },
+  {
+    "credential_id": "LIC-HW-SYNC-2026-01",
+    "credential_category": "license",
+    "subject_id": "HW_FILM_2026_01",
+    "subject_domain": "hollywood_entertainment",
+    "grant_code": "GLOBAL_TRAILER_SYNC_AND_CLIP_RIGHTS",
+    "scope": "theatrical_and_digital_promo",
+    "issuer": "Apex-Pictures-Legal",
+    "expires_at": "2027-12-31T23:59:59Z",
+    "status": "active"
+  }
+]
+            elif "credential_id" in rec and "credential_category" in rec:
+                validate(instance=rec, schema=governance_schema)
+                with conn:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO governance_credentials
+                        (record_id, credential_id, credential_category, subject_id, subject_domain,
+                         grant_code, key_fingerprint_sha256, scope, issuer, expires_at, status,
+                         pipeline_tag, ingested_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            rec["record_id"],
+                            rec["credential_id"],
+                            rec["credential_category"],
+                            rec["subject_id"],
+                            rec["subject_domain"],
+                            rec["grant_code"],
                       
 import csv
 import hashlib
