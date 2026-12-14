@@ -1,3 +1,585 @@
+artifact.nameartifact.name
+#!/usr/bin/env python3
+"""Master tracker for files, archives, Git repositories, and SHA-256 manifests."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_archive(path: Path) -> list[dict]:
+    entries: list[dict] = []
+    lower = path.name.lower()
+    try:
+        if lower.endswith(".zip") and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw = zf.read(info.filename)
+                    entries.append({
+                        "member": info.filename,
+                        "size": info.file_size,
+                        "sha256": sha256_bytes(raw),
+                    })
+        elif lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")) and tarfile.is_tarfile(path):
+            with tarfile.open(path, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    raw = extracted.read() if extracted else b""
+                    entries.append({
+                        "member": member.name,
+                        "size": member.size,
+                        "sha256": sha256_bytes(raw),
+                    })
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        entries.append({"member": "<error>", "error": str(exc)})
+    return entries
+
+
+def git_repo_info(repo_dir: Path) -> dict | None:
+    if not (repo_dir / ".git").exists():
+        return None
+    info: dict = {
+        "repo_path": str(repo_dir),
+        "head": "",
+        "branch": "",
+        "dirty": False,
+        "unreachable_objects": 0,
+    }
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if head.returncode == 0:
+            info["head"] = head.stdout.strip()
+
+        branch = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if branch.returncode == 0:
+            info["branch"] = branch.stdout.strip()
+
+        status = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if status.returncode == 0:
+            info["dirty"] = bool(status.stdout.strip())
+
+        fsck = subprocess.run(
+            ["git", "-C", str(repo_dir), "fsck", "--unreachable", "--dangling", "--no-reflogs"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        if fsck.returncode == 0:
+            info["unreachable_objects"] = sum(
+                1 for line in fsck.stdout.splitlines() if line.startswith(("unreachable ", "dangling "))
+            )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        info["git_error"] = str(exc)
+    return info
+
+
+def collect_records(root: Path, out_dir: Path, exclude_dirs: set[str]) -> list[dict]:
+    records: list[dict] = []
+    out_resolved = out_dir.resolve()
+
+    for current_root, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current_root)
+        current_resolved = current_path.resolve()
+
+        if current_resolved == out_resolved or out_resolved in current_resolved.parents:
+            dirs[:] = []
+            continue
+
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in exclude_dirs and not (current_path / d).is_symlink()
+        )
+
+        git_meta = git_repo_info(current_path)
+        if git_meta is not None:
+            git_payload = json.dumps(git_meta, sort_keys=True)
+            records.append({
+                "record_id": sha256_bytes(f"git:{current_path}:{git_meta.get('head','')}".encode()),
+                "kind": "git_repo",
+                "path": str(current_path),
+                "size": 0,
+                "sha256": sha256_bytes(git_payload.encode()),
+                "archive_count": 0,
+                "meta_json": git_payload,
+            })
+
+        for fname in sorted(files):
+            fpath = current_path / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            try:
+                st = fpath.lstat()
+                digest = sha256_file(fpath)
+            except OSError as exc:
+                records.append({
+                    "record_id": sha256_bytes(f"err:{fpath}:{exc}".encode()),
+                    "kind": "file_error",
+                    "path": str(fpath),
+                    "size": 0,
+                    "sha256": "",
+                    "archive_count": 0,
+                    "meta_json": json.dumps({"error": str(exc)}, sort_keys=True),
+                })
+                continue
+
+            archive_entries = inspect_archive(fpath)
+            kind = "archive" if archive_entries else "file"
+            meta = {
+                "mode": oct(st.st_mode & 0o7777),
+                "mtime_ns": st.st_mtime_ns,
+                "archive_entries": archive_entries,
+            }
+            records.append({
+                "record_id": sha256_bytes(f"{kind}:{fpath}:{digest}".encode()),
+                "kind": kind,
+                "path": str(fpath),
+                "size": st.st_size,
+                "sha256": digest,
+                "archive_count": len(archive_entries),
+                "meta_json": json.dumps(meta, sort_keys=True),
+            })
+
+    return records
+
+
+def write_master_outputs(records: list[dict], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / "master_records.jsonl"
+    db_path = out_dir / "master_tracker.db"
+    manifest_path = out_dir / "MASTER_MANIFEST.sha256"
+
+    seen: set[str] = set()
+    unique_records: list[dict] = []
+    for rec in records:
+        rid = rec["record_id"]
+        if rid not in seen:
+            seen.add(rid)
+            unique_records.append(rec)
+
+    with jsonl_path.open("w", encoding="utf-8") as jf:
+        for rec in unique_records:
+            jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS master_records (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                archive_count INTEGER NOT NULL,
+                meta_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE VIEW IF NOT EXISTS tracker_summary AS
+            SELECT
+                kind,
+                COUNT(*) AS item_count,
+                SUM(size) AS total_bytes,
+                SUM(archive_count) AS total_archive_members
+            FROM master_records
+            GROUP BY kind
+            """
+        )
+        for rec in unique_records:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO master_records (
+                    record_id, kind, path, size, sha256, archive_count, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec["record_id"],
+                    rec["kind"],
+                    rec["path"],
+                    rec["size"],
+                    rec["sha256"],
+                    rec["archive_count"],
+                    rec["meta_json"],
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with manifest_path.open("w", encoding="utf-8") as mf:
+        for artifact in (jsonl_path, db_path):
+            mf.write(f"{sha256_file(artifact)}  {artifact.name}\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Master tracker for files, archives, Git state, and SHA-256.")
+    parser.add_argument("--root", type=Path, required=True, help="Root workspace directory to scan")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Destination directory for outputs")
+    parser.add_argument(
+        "--exclude-dir",
+        action="append",
+        default=[],
+        help="Directory name to skip (repeatable; e.g., .git, __pycache__, .venv)",
+    )
+    args = parser.parse_args()
+
+    excludes = {"__pycache__", ".venv", "venv", "node_modules", *args.exclude_dir}
+    records = collect_records(args.root, args.out_dir, excludes)
+    write_master_outputs(records, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()
+#!/usr/bin/env python3
+"""Master tracker for files, archives, Git repositories, and SHA-256 manifests."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_archive(path: Path) -> list[dict]:
+    entries: list[dict] = []
+    lower = path.name.lower()
+    try:
+        if lower.endswith(".zip") and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw = zf.read(info.filename)
+                    entries.append({
+                        "member": info.filename,
+                        "size": info.file_size,
+                        "sha256": sha256_bytes(raw),
+                    })
+        elif lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")) and tarfile.is_tarfile(path):
+            with tarfile.open(path, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    raw = extracted.read() if extracted else b""
+                    entries.append({
+                        "member": member.name,
+                        "size": member.size,
+                        "sha256": sha256_bytes(raw),
+                    })
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        entries.append({"member": "<error>", "error": str(exc)})
+    return entries
+
+
+def git_repo_info(repo_dir: Path) -> dict | None:
+    if not (repo_dir / ".git").exists():
+        return None
+    info: dict = {
+        "repo_path": str(repo_dir),
+        "head": "",
+        "branch": "",
+        "dirty": False,
+        "unreachable_objects": 0,
+    }
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if head.returncode == 0:
+            info["head"] = head.stdout.strip()
+
+        branch = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if branch.returncode == 0:
+            info["branch"] = branch.stdout.strip()
+
+        status = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if status.returncode == 0:
+            info["dirty"] = bool(status.stdout.strip())
+
+        fsck = subprocess.run(
+            ["git", "-C", str(repo_dir), "fsck", "--unreachable", "--dangling", "--no-reflogs"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        if fsck.returncode == 0:
+            info["unreachable_objects"] = sum(
+                1 for line in fsck.stdout.splitlines() if line.startswith(("unreachable ", "dangling "))
+            )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        info["git_error"] = str(exc)
+    return info
+
+
+def collect_records(root: Path, out_dir: Path, exclude_dirs: set[str]) -> list[dict]:
+    records: list[dict] = []
+    out_resolved = out_dir.resolve()
+
+    for current_root, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current_root)
+        current_resolved = current_path.resolve()
+
+        if current_resolved == out_resolved or out_resolved in current_resolved.parents:
+            dirs[:] = []
+            continue
+
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in exclude_dirs and not (current_path / d).is_symlink()
+        )
+
+        git_meta = git_repo_info(current_path)
+        if git_meta is not None:
+            git_payload = json.dumps(git_meta, sort_keys=True)
+            records.append({
+                "record_id": sha256_bytes(f"git:{current_path}:{git_meta.get('head','')}".encode()),
+                "kind": "git_repo",
+                "path": str(current_path),
+                "size": 0,
+                "sha256": sha256_bytes(git_payload.encode()),
+                "archive_count": 0,
+                "meta_json": git_payload,
+            })
+
+        for fname in sorted(files):
+            fpath = current_path / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            try:
+                st = fpath.lstat()
+                digest = sha256_file(fpath)
+            except OSError as exc:
+                records.append({
+                    "record_id": sha256_bytes(f"err:{fpath}:{exc}".encode()),
+                    "kind": "file_error",
+                    "path": str(fpath),
+                    "size": 0,
+                    "sha256": "",
+                    "archive_count": 0,
+                    "meta_json": json.dumps({"error": str(exc)}, sort_keys=True),
+                })
+                continue
+
+            archive_entries = inspect_archive(fpath)
+            kind = "archive" if archive_entries else "file"
+            meta = {
+                "mode": oct(st.st_mode & 0o7777),
+                "mtime_ns": st.st_mtime_ns,
+                "archive_entries": archive_entries,
+            }
+            records.append({
+                "record_id": sha256_bytes(f"{kind}:{fpath}:{digest}".encode()),
+                "kind": kind,
+                "path": str(fpath),
+                "size": st.st_size,
+                "sha256": digest,
+                "archive_count": len(archive_entries),
+                "meta_json": json.dumps(meta, sort_keys=True),
+            })
+
+    return records
+
+
+def write_master_outputs(records: list[dict], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / "master_records.jsonl"
+    db_path = out_dir / "master_tracker.db"
+    manifest_path = out_dir / "MASTER_MANIFEST.sha256"
+
+    seen: set[str] = set()
+    unique_records: list[dict] = []
+    for rec in records:
+        rid = rec["record_id"]
+        if rid not in seen:
+            seen.add(rid)
+            unique_records.append(rec)
+
+    with jsonl_path.open("w", encoding="utf-8") as jf:
+        for rec in unique_records:
+            jf.write(json.dumps(rec, sort_keys=True) + "\n")
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS master_records (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                archive_count INTEGER NOT NULL,
+                meta_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE VIEW IF NOT EXISTS tracker_summary AS
+            SELECT
+                kind,
+                COUNT(*) AS item_count,
+                SUM(size) AS total_bytes,
+                SUM(archive_count) AS total_archive_members
+            FROM master_records
+            GROUP BY kind
+            """
+        )
+        for rec in unique_records:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO master_records (
+                    record_id, kind, path, size, sha256, archive_count, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec["record_id"],
+                    rec["kind"],
+                    rec["path"],
+                    rec["size"],
+                    rec["sha256"],
+                    rec["archive_count"],
+                    rec["meta_json"],
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with manifest_path.open("w", encoding="utf-8") as mf:
+        for artifact in (jsonl_path, db_path):
+            mf.write(f"{sha256_file(artifact)}  {artifact.name}\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Master tracker for files, archives, Git state, and SHA-256.")
+    parser.add_argument("--root", type=Path, required=True, help="Root workspace directory to scan")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Destination directory for outputs")
+    parser.add_argument(
+        "--exclude-dir",
+        action="append",
+        default=[],
+        help="Directory name to skip (repeatable; e.g., .git, __pycache__, .venv)",
+    )
+    args = parser.parse_args()
+
+    excludes = {"__pycache__", ".venv", "venv", "node_modules", *args.exclude_dir}
+    records = collect_records(args.root, args.out_dir, excludes)
+    write_master_outputs(records, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()
+head.returncodebranch.returncode1https://play.google.com/store/apps/details?id=com.scopely.monopolygofrom __future__ import annotations
+
+import json
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+REQUIRED_FIELDS = {
+    "record_id",
+    "domain",
+    "statute",
+    "title",
+    "identifier",
+    "effective_date",
+    "verification_status",
+    "sha256",
+}
+EXPECTED_DOMAINS = {"master_key", "badge", "permission", "license"}
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+DATE_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _load_jsonl_records(jsonl_path: Path) -> list[dict]:
+    assert jsonl_path.is_file(), f"Missing JSONL file: {jsonl_path}"
+    records: list[dict] = []
+    for line_no, raw_line in enumerate(jsonl_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        assert isinstance(rec, dict), f"Line {line_no} is not a JSON object"
+        records.append(rec)
+    assert records, "governance_records.jsonl must contain at least one record"
+    return records
+
+
+def _build_governance_db(records: list[dict], db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS governance_records (
+            record_id TEXT PRIMARY KEY,
+            domain TEXT NOT NULL,
+            statute TEXT NOT NULL,
+            title TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            effective_date TEXT NOT NULL,
+            verification_status TEXT NOT NULL,
+  
 from __future__ import annotations
 
 import json
