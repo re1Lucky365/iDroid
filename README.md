@@ -1,4 +1,5 @@
 artifact.nameartifact.name
+artifact.nameartifact.name
 #!/usr/bin/env python3
 """Master tracker for files, archives, Git repositories, and SHA-256 manifests."""
 
